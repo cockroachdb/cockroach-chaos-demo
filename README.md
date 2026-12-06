@@ -363,11 +363,21 @@ to run `./run.sh down --legacy`. If your `.env` pins an old `CRDB_VERSION`, remo
   (`docker logs crdb-chaos-control-plane`) report network shaping failures.
 - **"Telemetry delayed"** on stage means the cluster is unreachable right now, not that values are zero.
 - **Several nodes stop at once with `clock synchronization error`** after the laptop slept: all nodes share the
-  VM's clock, which falls behind while the Mac sleeps and is then stepped forward by minutes; CockroachDB stops
-  nodes on purpose when it sees that. The control plane restarts nodes that stopped on a fatal error within a few
-  seconds (you'll see "restarted after it stopped on a fatal error" in the event ticker). To avoid it during a
-  demo, keep the Mac plugged in and awake (`caffeinate -s`, lid open): Caffeine-style apps don't stop lid-closed,
-  maintenance or thermal sleep.
+  VM's clock, which stands still while the Mac sleeps and is then stepped forward; CockroachDB stops nodes on
+  purpose when it sees that. The control plane restarts nodes that stopped on a fatal error within a few seconds
+  (you'll see "restarted after it stopped on a fatal error" in the event ticker). To avoid it during a demo, keep
+  the Mac plugged in and awake (`caffeinate -s`, lid open): Caffeine-style apps don't stop lid-closed, maintenance
+  or thermal sleep.
+- **After a long sleep a node is running but never live, a recovered node does not come back, or an added node
+  "did not join"** (Podman on a Mac): a jump of the VM's clock by more than about two hours expires the addresses
+  the nodes have announced to each other, and they announce themselves again only once an hour. Until then a node
+  that restarts or joins cannot find the others, and after 75 seconds the cluster moves its data elsewhere.
+  `tools/after-sleep.sh` puts the clock and the addresses right in under a minute: it stops the nodes, sets the VM's
+  clock from the Mac's when it has fallen behind, and has the control plane start them again. Nothing is rebuilt.
+  Run it after every sleep and before a demo; when nothing calls for it, it says so and does nothing.
+  `tools/after-sleep.sh --watch` keeps checking every ten seconds. Watching, it acts only on a clock that is behind
+  or an address list that stays short: a node you took down, a cluster being built and a slow VM are left alone. A
+  restart starts every node, so one that chaos had stopped comes back with the rest.
 - **Nodes die with `disk stall detected` or keep flapping**: the laptop is overloaded, not the disk full. Check
   `podman machine ssh -- top` (or Docker Desktop's resource view): a load average far above the CPU count means CPU
   starvation. Stop other database containers you don't need, give the VM enough memory, and prune old images
