@@ -43,7 +43,7 @@ class Settings:
             raise ValueError(f"REBUILD must be on or off, not {rebuild!r}")
 
         return cls(
-            crdb_version=get("CRDB_VERSION", "v26.4.1"),
+            crdb_version=get("CRDB_VERSION", "v26.4.2"),
             preset=get("PRESET", "aws"),
             subnet=get("CHAOS_SUBNET", "10.77.0.0/16"),
             network=get("CHAOS_NETWORK", "crdb-chaos"),

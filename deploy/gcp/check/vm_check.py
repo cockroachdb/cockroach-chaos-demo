@@ -89,7 +89,11 @@ def cluster():
     s = healthy(9, timeout=600)
     c = s["cluster"]
     check("nine nodes, all live, healthy", c["status"] == "healthy" and c["live_nodes"] == 9, f"{c['live_nodes']}/{c['total_nodes']} {c['status']}")
-    check("preset aws, v26.4.1, REGION survival", (c["preset"], c["crdb_version"], c["survival_goal"]) == ("aws", "v26.4.1", "region"),
+    # The version this VM was asked to run is the one startup.sh wrote into the stack's .env: no number to keep here.
+    rc, asked, _ = sh("sudo", "grep", "-m1", "^CRDB_VERSION=", "/opt/cockroach-chaos-demo/.env")
+    version = asked.strip().partition("=")[2] if rc == 0 else None
+    check(f"preset aws, {version or 'the version asked for'}, REGION survival",
+          bool(version) and (c["preset"], c["crdb_version"], c["survival_goal"]) == ("aws", version, "region"),
           f"{c['preset']} {c['crdb_version']} {c['survival_goal']}")
     check("three regions of three nodes", sorted(len(r["nodes"]) for r in s["regions"]) == [3, 3, 3],
           str({r["name"]: len(r["nodes"]) for r in s["regions"]}))
