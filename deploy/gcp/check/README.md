@@ -18,11 +18,11 @@ on the VM, about eight minutes after the replacement.
       'nohup python3 /tmp/vm_check.py shaping scenarios final > /tmp/vm_check.log 2>&1 < /dev/null &'
     # then read /tmp/vm_check.log on the VM until it says SUMMARY
 
-It checks the cluster that was asked for (nine nodes, the preset, the version, a license, the page code that is
-served), that rebuilding is refused and nothing else is, the Payments tables' expiry and history settings, that every
-node's latency is shaped on the interface that holds its own address, and then walks every guided scenario that fits
-the cluster the way `tools/prove.py` walks them, recovering everything after each. It leaves the instance healthy
-with Payments stopped. Name the parts to run only some of them.
+It checks the cluster that was asked for (nine nodes, the preset, the version the VM was told to run, a license, one
+day of its own history, the page code that is served), that rebuilding is refused and nothing else is, the Payments
+tables' expiry and history settings, that every node's latency is shaped on the interface that holds its own
+address, and then walks every guided scenario that fits the cluster the way `tools/prove.py` walks them, recovering
+everything after each. It leaves the instance healthy with Payments stopped. Name the parts to run only some of them.
 
 **Banko** (`banko_check.py`), about two minutes. It takes the public host of Banko's address, which its proxy
 forwards:

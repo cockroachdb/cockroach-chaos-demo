@@ -98,6 +98,15 @@ def cluster():
     check("three regions of three nodes", sorted(len(r["nodes"]) for r in s["regions"]) == [3, 3, 3],
           str({r["name"]: len(r["nodes"]) for r in s["regions"]}))
     check("Payments are not running after boot", not s["workload"]["running"])
+    # A day of 10-second metrics, a week of 30-minute ones, a day of session history: set when the cluster was built.
+    def keeps(name):
+        try:
+            return sql(f"SHOW CLUSTER SETTING {name}")[0]
+        except Exception as e:  # a version without the setting fails this check, not everything after it
+            return f"{type(e).__name__}: {e}"[:80]
+    kept = {name: keeps(name) for name in
+            ("timeseries.storage.resolution_10s.ttl", "timeseries.storage.resolution_30m.ttl", "obs.ash.compaction.retention_period")}
+    check("the cluster keeps one day of its own history", list(kept.values()) == ["24:00:00", "168:00:00", "24:00:00"], str(kept))
     system = api("GET", "/api/system")[1]
     check("a license is configured", system.get("license") == "configured", str(system.get("license"))[:60])
     for path, marker in (("/static/stage/stage.js", "placeLabels"), ("/static/presenter/presenter.js", "applyRebuildLock"),

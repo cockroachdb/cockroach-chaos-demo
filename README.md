@@ -333,6 +333,14 @@ key to 5 open transactions 7 days after it was built, and the Payments workload 
 keys come from the CockroachDB Cloud Console (Organization › Enterprise Licenses). The panel applies the key when it
 builds a cluster and every time it starts, so a key added later only needs `./run.sh up`, not a rebuild.
 
+**A cluster the demo builds keeps one day of its own history.** By default CockroachDB keeps 10-second metric
+samples for ten days and a sample of every active session for seven. On a nine-node cluster left running for eight
+days that was 34.5 GB and 7 GB, against 0.3 GB for everything the demo itself stores, and an outage longer than 75
+seconds had a copy of all of it to rebuild on other nodes and move back. So when it builds a cluster the demo sets
+`timeseries.storage.resolution_10s.ttl` to 24 hours, `timeseries.storage.resolution_30m.ttl` to a week and
+`obs.ash.compaction.retention_period` to 24 hours: DB Console graphs older than a day are coarse, and older than a
+week are gone. A cluster built before this keeps the defaults until it is rebuilt or the three are set by hand.
+
 ## Podman
 
 Rootless Podman works (it is the main test platform). If `/var/run/docker.sock` isn't linked to the Podman

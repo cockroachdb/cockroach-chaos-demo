@@ -9,6 +9,13 @@ from .retry import classify, retry_with_backoff
 from .topology import NAME_RE, Topology
 
 DATABASES = ("defaultdb", "chaos")
+# How much of its own history a cluster keeps. By default CockroachDB keeps 10-second metric samples for ten days
+# and a sample of every active session, taken each second, for seven. On a nine-node cluster that had run for eight
+# days the metrics held 34.5 GB and the session history 7 GB, against 0.3 GB for everything the demo itself stores,
+# and an outage longer than time_until_store_dead had a copy of all of it to rebuild on other nodes and move back.
+# A day of detail and a week of 30-minute samples is plenty for a demo.
+HISTORY = (("timeseries.storage.resolution_10s.ttl", "24h"), ("timeseries.storage.resolution_30m.ttl", "168h"),
+           ("obs.ash.compaction.retention_period", "24h"))
 
 
 @dataclass(frozen=True)
@@ -58,6 +65,8 @@ def bootstrap_statements(topo: Topology, *, time_until_store_dead: str,
     # On a laptop, the host can stall the virtual disk for seconds (swap, sleep, other VMs). Log the stall instead of
     # killing the node: a demo node dying for that reason looks like a database failure that never happened.
     out.append(Statement("SET CLUSTER SETTING storage.max_sync_duration.fatal.enabled = false", optional=True))
+    # Optional: the session history arrived with v26, and an older cluster is built all the same.
+    out.extend(Statement(f"SET CLUSTER SETTING {name} = {_literal(keep)}", optional=True) for name, keep in HISTORY)
     located = [r for r in topo.regions if r.location]
     if located:
         values = ", ".join(f"('region', {_literal(r.name)}, {r.location[0]}, {r.location[1]})" for r in located)

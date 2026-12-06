@@ -22,6 +22,7 @@ import time
 import traceback
 import urllib.error
 import urllib.request
+from datetime import timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -502,9 +503,13 @@ def main() -> int:
         rangefeed = sql("SHOW CLUSTER SETTING kv.rangefeed.enabled", one=True)[0]
         dead = sql("SHOW CLUSTER SETTING server.time_until_store_dead", one=True)[0]
         locations = sql("SELECT count(*) FROM system.locations WHERE \"localityKey\" = 'region'", one=True)[0]
+        kept = {name: sql(f"SHOW CLUSTER SETTING {name}", one=True)[0] for name in
+                ("timeseries.storage.resolution_10s.ttl", "timeseries.storage.resolution_30m.ttl", "obs.ash.compaction.retention_period")}
         ev.update({"disk stall is fatal": fatal, "rangefeeds": rangefeed, "time until store dead": str(dead),
-                   "map locations": locations})
+                   "map locations": locations, "its own history kept": {name: str(keep) for name, keep in kept.items()}})
         check(fatal is False and rangefeed is True and locations >= 3, "bootstrap settings are not as expected")
+        check(list(kept.values()) == [timedelta(hours=24), timedelta(hours=168), timedelta(hours=24)],
+              f"the cluster keeps more of its own history than a day of detail and a week of 30-minute samples: {ev['its own history kept']}")
     p.run("Bootstrap applied cluster settings and map locations", settings)
 
     def banko(ev):

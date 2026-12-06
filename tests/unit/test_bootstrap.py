@@ -24,9 +24,12 @@ def test_region_survival_configures_both_databases_in_order():
     assert s[0] == "SET CLUSTER SETTING server.time_until_store_dead = '1m15s'"
     assert s[1] == "SET CLUSTER SETTING kv.rangefeed.enabled = true"
     assert s[2] == "SET CLUSTER SETTING storage.max_sync_duration.fatal.enabled = false"
-    assert s[3].startswith('UPSERT INTO system.locations ("localityKey", "localityValue", latitude, longitude) VALUES ')
-    assert "('region', 'us-east-1', 38.9, -77.4)" in s[3] and "('region', 'eu-west-1', 53.3, -6.3)" in s[3]
-    assert s[4] == "CREATE DATABASE IF NOT EXISTS chaos"
+    assert s[3:6] == ["SET CLUSTER SETTING timeseries.storage.resolution_10s.ttl = '24h'",
+                      "SET CLUSTER SETTING timeseries.storage.resolution_30m.ttl = '168h'",
+                      "SET CLUSTER SETTING obs.ash.compaction.retention_period = '24h'"]
+    assert s[6].startswith('UPSERT INTO system.locations ("localityKey", "localityValue", latitude, longitude) VALUES ')
+    assert "('region', 'us-east-1', 38.9, -77.4)" in s[6] and "('region', 'eu-west-1', 53.3, -6.3)" in s[6]
+    assert s[7] == "CREATE DATABASE IF NOT EXISTS chaos"
     for db in ("defaultdb", "chaos"):
         block = [x for x in s if x.startswith(f"ALTER DATABASE {db} ")]
         assert block == [
@@ -36,6 +39,19 @@ def test_region_survival_configures_both_databases_in_order():
             f'ALTER DATABASE {db} SET SECONDARY REGION "us-west-2"',
             f"ALTER DATABASE {db} SURVIVE REGION FAILURE",
         ]
+
+
+def test_a_cluster_keeps_one_day_of_its_own_history_and_is_built_even_where_a_setting_is_unknown():
+    """By default CockroachDB keeps 10-second metric samples for ten days and a sample of every active session for
+    seven. On a nine-node cluster that had run for eight days they held 34.5 GB and 7 GB, the demo's own tables
+    0.3 GB, and an outage longer than time_until_store_dead had a copy of all of it to rebuild elsewhere. The
+    session history arrived with v26: on v25.4 that statement fails, and the cluster is built all the same."""
+    history = [st for st in bootstrap_statements(topo("small"), time_until_store_dead="1m15s")
+               if "timeseries.storage" in st.sql or "obs.ash" in st.sql]
+    assert [st.sql.split("SET CLUSTER SETTING ")[1] for st in history] == [
+        "timeseries.storage.resolution_10s.ttl = '24h'", "timeseries.storage.resolution_30m.ttl = '168h'",
+        "obs.ash.compaction.retention_period = '24h'"]
+    assert all(st.optional for st in history)
 
 
 def test_store_dead_setting_is_optional_because_minimums_vary_by_version():
