@@ -31,6 +31,9 @@ class Settings:
     model: str = "multi-region"  # deployment model for new clusters: multi-region | single-region
     # False on an instance whose cluster other people use (REBUILD=off): a rebuild wipes every database on it.
     rebuild: bool = True
+    # Minutes without anybody at the stage after which Payments are stopped (PAYMENTS_IDLE_STOP), for an instance
+    # many people share. None, the default: never.
+    payments_idle_stop: int | None = None
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] = os.environ) -> "Settings":
@@ -41,6 +44,9 @@ class Settings:
         rebuild = get("REBUILD", "on").lower()
         if rebuild not in ("on", "off"):
             raise ValueError(f"REBUILD must be on or off, not {rebuild!r}")
+        idle = get("PAYMENTS_IDLE_STOP", "off").lower()
+        if idle != "off" and not (idle.isascii() and idle.isdigit() and int(idle) > 0):
+            raise ValueError(f"PAYMENTS_IDLE_STOP must be off or a whole number of minutes, not {idle!r}")
 
         return cls(
             crdb_version=get("CRDB_VERSION", "v26.4.2"),
@@ -64,4 +70,5 @@ class Settings:
             tls_dir=Path(get("TLS_DIR", "/app/tls")),
             model=get("DEPLOYMENT_MODEL", "multi-region").lower(),
             rebuild=rebuild == "on",
+            payments_idle_stop=None if idle == "off" else int(idle),
         )

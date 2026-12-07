@@ -37,11 +37,11 @@ def web(tmp_path):
     return tmp_path
 
 
-def make_client(web, operations=None, provisioner=None, rebuild=True):
-    settings = SimpleNamespace(presets_dir=ROOT / "presets", web_dir=web, rebuild=rebuild)
+def make_client(web, operations=None, provisioner=None, rebuild=True, payments_idle_stop=None, seen=None):
+    settings = SimpleNamespace(presets_dir=ROOT / "presets", web_dir=web, rebuild=rebuild, payments_idle_stop=payments_idle_stop)
     collector = SimpleNamespace(latest=lambda: {"cluster": None, "nodes": []})
     app = create_app(settings=settings, provisioner=provisioner or Recorder(), collector=collector,
-                     operations=operations or Operations(), load_topology=load, run_in_background=lambda fn: fn())
+                     operations=operations or Operations(), load_topology=load, run_in_background=lambda fn: fn(), seen=seen)
     return TestClient(app)
 
 
@@ -108,6 +108,56 @@ def test_events_stream_sends_snapshots(web):
     resp = make_client(web).get("/api/events?once=1")
     assert resp.headers["content-type"].startswith("text/event-stream")
     assert resp.text.startswith("data: ") and resp.text.endswith("\n\n")
+
+
+def test_whatever_asks_the_panel_counts_as_somebody_at_the_stage(web):
+    """What PAYMENTS_IDLE_STOP goes by. Behind the hosted instance's proxy a page asks for one event a second."""
+    seen = []
+    client = make_client(web, seen=lambda: seen.append(1))
+    client.get("/api/state")
+    client.get("/")
+    client.post("/api/cluster/rebuild", json={"preset": "mars"})
+    assert len(seen) == 3
+    client.get("/api/events?once=1")
+    assert len(seen) == 5  # the request, and the event it was sent: the stream is wired to the same notice
+
+
+def test_noticing_somebody_takes_no_worker_thread(web):
+    """Every request is noticed, and behind the hosted instance's proxy each open page makes one a second. The pool
+    of worker threads is for the endpoints: the notice is taken where the request arrives."""
+    import asyncio
+    loops = []
+
+    def seen():
+        try:
+            loops.append(asyncio.get_running_loop() is not None)
+        except RuntimeError:  # no event loop here: a worker thread
+            loops.append(False)
+    make_client(web, seen=seen).get("/api/state")
+    assert loops == [True]
+
+
+def test_a_page_is_seen_for_as_long_as_it_holds_its_event_stream_open():
+    """On a laptop a page makes one request and then listens, for hours: every event sent has to count."""
+    import asyncio
+    import json
+    from controlplane.app import event_feed
+    seen, answers = [], iter([False, False, False, True])
+
+    async def gone():
+        return next(answers)
+
+    async def listen():
+        return [chunk async for chunk in event_feed(gone, lambda: {"cluster": None}, lambda: seen.append(1), pause=0)]
+
+    chunks = asyncio.run(listen())
+    assert [json.loads(c.removeprefix("data: ")) for c in chunks] == [{"cluster": None}] * 3
+    assert len(seen) == 3
+
+
+def test_the_presenter_is_told_when_payments_stop_by_themselves(web):
+    assert make_client(web).get("/api/system").json()["payments_idle_stop"] is None
+    assert make_client(web, payments_idle_stop=30).get("/api/system").json()["payments_idle_stop"] == 30
 
 
 def test_start_cluster_records_bad_presets_instead_of_crashing():

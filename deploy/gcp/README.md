@@ -13,7 +13,8 @@ Workspace domain opens after signing in with Google.
 The sign-in is the only gate. There is no `CONTROL_TOKEN` behind it, so whoever is signed in can
 drive the stage, open `/presenter` and run scenarios, and can equally break the one cluster
 everybody shares. One thing is switched off: rebuilding it (`REBUILD=off`), because a rebuild wipes
-every database on it. SQL stays inside the VM's network.
+every database on it. And Payments stop by themselves once nobody has had the stage or the presenter
+open for half an hour (`PAYMENTS_IDLE_STOP=30`). SQL stays inside the VM's network.
 
 On a laptop the DB Console and the load balancer's stats are ports on localhost, and the presenter
 links to them by putting the page's hostname in front of the port. A `run.app` address answers on
@@ -131,7 +132,11 @@ region has `nodes_per_region`, which takes about two minutes. Banko follows, abo
 build its image and seed its personas, and then its pipeline, about two more. Payments are left
 off, as on a laptop: whoever presents starts them from the stage, and should stop them afterwards.
 Left running they hold about an hour of transfers: the rows expire after an hour and are deleted
-every ten minutes. Watch the startup with:
+every ten minutes. Forgotten, they stop by themselves half an hour after the last stage or presenter
+page was closed, and the event list says so: the VM's `.env` says `PAYMENTS_IDLE_STOP=30`. Whatever
+asks for one of the panel's pages or its API counts as somebody at the stage, so a tab left open
+keeps them running, and so does Banko's Platform page, which asks the panel for the cluster's state.
+Watch the startup with:
 
     gcloud compute instances get-serial-port-output chaos-demo --zone us-east1-b --project $PROJECT \
       | grep startup-script

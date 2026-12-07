@@ -18,6 +18,7 @@ from .collector import Collector
 from .docker_ops import Docker
 from .elastic import Elastic
 from .events import Events
+from .idle import IdleStop
 from .lb import LoadBalancer
 from .metrics import Metrics
 from .netem import Netem
@@ -73,6 +74,7 @@ def main() -> None:
                            operations=operations, events=events, connect=connect, lb_host=settings.haproxy_container,
                            catalog=catalog, cdc=cdc)
     scenarios = Runner(SCENARIOS, scenario_ctx)
+    idle = IdleStop(workload, events, minutes=settings.payments_idle_stop)
 
     def load_topology(name: str, model: str | None = None):
         return load_preset(settings.presets_dir, name, catalog, default_version=settings.crdb_version,
@@ -103,14 +105,18 @@ def main() -> None:
                             live=lambda: {n["name"] for n in collector.latest()["nodes"] if n["liveness"] == "live"})
     app = create_app(settings=settings, provisioner=provisioner, collector=collector, operations=operations,
                      load_topology=load_topology, chaos=chaos, elastic=elastic, booth=booth, store=store,
-                     events=events, catalog=catalog, workload=workload, scenarios=scenarios, system_info=system_info)
+                     events=events, catalog=catalog, workload=workload, scenarios=scenarios, system_info=system_info,
+                     seen=idle.seen)
     if not settings.control_token:
         log.warning("CONTROL_TOKEN is not set: anyone who can reach this panel can change the cluster")
+    if settings.payments_idle_stop:
+        log.info("PAYMENTS_IDLE_STOP=%d: Payments stop after that many minutes with nobody at the stage", settings.payments_idle_stop)
     threading.Thread(target=start_cluster, args=(settings.preset,), daemon=True, name="startup",
                      kwargs=dict(load_topology=load_topology, provisioner=provisioner, operations=operations, lb=lb)).start()
     collector.start()
     booth.start()
     supervisor.start()
+    idle.start()
     metrics.start(lambda: [(n.name, n.region, n.ip) for n in (provisioner.topology.nodes if provisioner.topology else ())])
     uvicorn.run(app, host="0.0.0.0", port=8088, log_level="info")
 

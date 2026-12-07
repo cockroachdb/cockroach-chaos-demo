@@ -93,6 +93,17 @@ def _background(fn: Callable[[], None]) -> None:
     threading.Thread(target=fn, daemon=True).start()
 
 
+async def event_feed(gone, latest, seen, *, once: bool = False, pause: float = 1.0):
+    """The state as an event, once a second for as long as the page listens. A page that listens asks for nothing
+    else, so every event sent counts as somebody at the stage (`seen`)."""
+    while not await gone():
+        seen()
+        yield f"data: {json.dumps(latest())}\n\n"
+        if once:  # a single event: for a proxy that cannot pass a never-ending answer on, tests and quick curl checks
+            break
+        await asyncio.sleep(pause)
+
+
 def start_cluster(preset: str, *, load_topology, provisioner, operations, lb) -> None:
     """Startup work, run on a background thread: never let a bad preset crash-loop the container."""
     def fail(message: str) -> None:
@@ -126,9 +137,19 @@ def start_cluster(preset: str, *, load_topology, provisioner, operations, lb) ->
 
 def create_app(*, settings, provisioner, collector, operations, load_topology, chaos=None, elastic=None, booth=None,
                store=None, events=None, catalog=None, workload=None, scenarios=None, system_info: Callable[[], dict] | None = None,
-               run_in_background: Callable[[Callable[[], None]], None] | None = None) -> FastAPI:
+               run_in_background: Callable[[Callable[[], None]], None] | None = None,
+               seen: Callable[[], None] | None = None) -> FastAPI:
     run_bg = run_in_background or _background
-    app = FastAPI(title="CockroachDB chaos control plane")
+
+    def somebody() -> None:
+        """Whatever asks the panel is somebody at the stage: PAYMENTS_IDLE_STOP goes by it."""
+        if seen is not None:
+            seen()
+
+    async def every_request() -> None:  # async, so that a request takes no worker thread for it
+        somebody()
+
+    app = FastAPI(title="CockroachDB chaos control plane", dependencies=[Depends(every_request)])
     control_token = getattr(settings, "control_token", None)
     trigger_token = getattr(settings, "trigger_token", None)
     rebuild_on = getattr(settings, "rebuild", True)
@@ -165,13 +186,8 @@ def create_app(*, settings, provisioner, collector, operations, load_topology, c
 
     @app.get("/api/events")
     async def event_stream(request: Request, once: bool = False):
-        async def stream():
-            while not await request.is_disconnected():
-                yield f"data: {json.dumps(collector.latest())}\n\n"
-                if once:  # single event; used by tests and quick curl checks
-                    break
-                await asyncio.sleep(1.0)
-        return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
+        return StreamingResponse(event_feed(request.is_disconnected, collector.latest, somebody, once=once),
+                                 media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
 
     @app.get("/api/presets")
     def presets():
@@ -407,6 +423,7 @@ def create_app(*, settings, provisioner, collector, operations, load_topology, c
     def system(request: Request):
         """Presenter-only facts (real endpoints, connection strings). Never rendered on the stage."""
         return {"authorized": authorized(request), "token_required": bool(control_token), "rebuild": rebuild_on,
+                "payments_idle_stop": getattr(settings, "payments_idle_stop", None),
                 **(system_info() if system_info else {})}
 
     @app.get("/")

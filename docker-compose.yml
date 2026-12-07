@@ -35,6 +35,7 @@ services:
       CRDB_ORG: ${CRDB_ORG:-}
       CONTROL_TOKEN: ${CONTROL_TOKEN:-}
       REBUILD: ${REBUILD:-on}
+      PAYMENTS_IDLE_STOP: ${PAYMENTS_IDLE_STOP:-off}
       TRIGGER_TOKEN: ${TRIGGER_TOKEN:-}
       PANEL_PORT: ${PANEL_PORT:-8088}
     ports:

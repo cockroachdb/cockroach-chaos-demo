@@ -153,6 +153,8 @@ async function loadPresets() {
 // The API refuses one there. A button that can only answer "refused" is worse than no button and the reason.
 let rebuildAllowed = true;
 const REBUILD_OFF = 'Rebuilding is switched off on this instance: it would wipe every database on a cluster other people are using.';
+// An instance many people share may set PAYMENTS_IDLE_STOP: whoever finds Payments stopped there can read why.
+const idleStopNote = (minutes) => (minutes ? `stop by themselves after ${minutes} minute${minutes === 1 ? '' : 's'} with no stage or presenter page open (PAYMENTS_IDLE_STOP)` : null);
 
 function applyRebuildLock() {
   if (rebuildAllowed) return;
@@ -421,6 +423,7 @@ async function loadSystem() {
     ['Default version', d.crdb_version], ['License', d.license],
     ['Control token', d.token_required ? (d.authorized ? 'required · this browser is unlocked' : 'required · locked') : 'not set (anyone on this network can change the cluster)'],
     ['Rebuild', d.rebuild === false ? 'switched off on this instance (REBUILD=off)' : null],
+    ['Payments', idleStopNote(d.payments_idle_stop)],
   ].filter(([, v]) => v);
   const value = (v) => {
     v = hostify(v);

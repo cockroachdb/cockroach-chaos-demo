@@ -323,10 +323,13 @@ for lost or duplicated messages. It uses its own `agent_demo` database. See [age
 ## Configuration (`.env`)
 
 See `.env.example`: `PRESET`, `CRDB_VERSION`, `PANEL_PORT`, `CHAOS_SUBNET` (if 10.77.0.0/16 collides with a VPN),
-`CRDB_LICENSE`/`CRDB_ORG`, `DOCKER_SOCKET`, and the optional `CONTROL_TOKEN`, `TRIGGER_TOKEN` and `REBUILD`. **Set a
-`CONTROL_TOKEN` whenever the panel is reachable from shared Wi-Fi.** `REBUILD=off` is for an instance whose cluster
-other people use: a rebuild wipes every database on it, so the API refuses one and the presenter does not offer it.
-Everything else stays open.
+`CRDB_LICENSE`/`CRDB_ORG`, `DOCKER_SOCKET`, and the optional `CONTROL_TOKEN`, `TRIGGER_TOKEN`, `REBUILD` and
+`PAYMENTS_IDLE_STOP`. **Set a `CONTROL_TOKEN` whenever the panel is reachable from shared Wi-Fi.** `REBUILD=off` is
+for an instance whose cluster other people use: a rebuild wipes every database on it, so the API refuses one and the
+presenter does not offer it. Everything else stays open. `PAYMENTS_IDLE_STOP=30` is for such an instance too:
+Payments stop once nobody has had the stage or the presenter open for 30 minutes, and the event list says why. A
+tab left open counts as somebody, and so does anything that asks for one of the panel's pages or its API. Without it
+Payments run until somebody stops them.
 
 **Set `CRDB_LICENSE` for anything longer than a week.** CockroachDB throttles a multi-node cluster without a license
 key to 5 open transactions 7 days after it was built, and the Payments workload then fails. Free and 30-day trial
@@ -416,10 +419,10 @@ Before an event, prove everything still works on this machine:
     ./run.sh prove --quick    # skips the long parts (guided scenarios, tokens, video export)
 
 It drives every feature against the live stack (both deployment models, custom region names, every chaos action,
-elasticity, payments and retries, metrics, scenarios, booth mode and triggers, tokens, the supervisor, the stage and
-presenter UI, the explainer) and writes `proof/index.html`: pass/fail per feature with the evidence (measured round
-trips, recovery times, SQL checks, screenshots). It needs Node.js 22+ and Chrome for the UI checks, and ends with the
-cluster back on the default preset.
+elasticity, payments and retries, metrics, scenarios, booth mode and triggers, tokens and the other settings, the
+supervisor, the stage and presenter UI, the explainer) and writes `proof/index.html`: pass/fail per feature with the
+evidence (measured round trips, recovery times, SQL checks, screenshots). It needs Node.js 22+ and Chrome for the UI
+checks, and ends with the cluster back on the default preset.
 
 ## Development
 

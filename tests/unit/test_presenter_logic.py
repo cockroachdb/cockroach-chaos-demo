@@ -81,3 +81,17 @@ def test_an_instance_with_rebuild_switched_off_does_not_offer_one_and_says_why()
     assert seen["presets"] == 2  # the presets are still listed: what runs here and what else there is
     assert "switched off on this instance" in seen["hint"] and "wipe every database" in seen["hint"]
     assert seen["tip"] == seen["hint"]
+
+
+def test_the_system_tab_says_when_payments_stop_by_themselves():
+    """PAYMENTS_IDLE_STOP, on an instance many people share. Whoever finds Payments stopped there can read why; a
+    laptop sets nothing and has no such row."""
+    seen = presenter(cut("const idleStopNote") + """
+        seen.shared = idleStopNote(30);
+        seen.one = idleStopNote(1);
+        seen.laptop = idleStopNote(null);
+        seen.older_panel = idleStopNote(undefined);""")
+    assert seen == {"shared": "stop by themselves after 30 minutes with no stage or presenter page open (PAYMENTS_IDLE_STOP)",
+                    "one": "stop by themselves after 1 minute with no stage or presenter page open (PAYMENTS_IDLE_STOP)",
+                    "laptop": None, "older_panel": None}  # no text, and the System tab leaves a row without one out
+    assert "['Payments', idleStopNote(d.payments_idle_stop)]" in PRESENTER_JS  # and the System tab lists it

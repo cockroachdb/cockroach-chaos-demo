@@ -48,6 +48,9 @@ unpack() {
 # One thing is switched off: rebuilding the cluster. Everybody shares it and
 # Banko banks on it, and a rebuild wipes every database: Banko's goes, and its
 # pipeline's changefeed with it. A new cluster comes with a new VM.
+#
+# And Payments stop by themselves once nobody has had the stage open for half
+# an hour: started and forgotten, they ran here for days.
 write_env() {
   local license
   license="$(attr crdb-license)"
@@ -59,6 +62,7 @@ write_env() {
       echo "CRDB_VERSION=$(attr crdb-version)"
       [ -z "$license" ] || echo "CRDB_LICENSE=$license"
       echo "REBUILD=off"
+      echo "PAYMENTS_IDLE_STOP=30"
     } > "$DIR/.env"
   )
 }

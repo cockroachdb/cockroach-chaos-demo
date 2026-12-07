@@ -19,11 +19,23 @@ on the VM, about eight minutes after the replacement.
     # then read /tmp/vm_check.log on the VM until it says SUMMARY
 
 It checks the cluster that was asked for (nine nodes, the preset, the version the VM was told to run, a license, one
-day of its own history, the page code that is served), that every node has the cluster's zone configurations, that
-rebuilding is refused and nothing else is, the Payments tables' expiry and history settings, that every node's
-latency is shaped on the interface that holds its own address, and then walks every guided scenario that fits the
-cluster the way `tools/prove.py` walks them, recovering everything after each, and looks at the zone configurations
-once more. It leaves the instance healthy with Payments stopped. Name the parts to run only some of them.
+day of its own history, the page code that is served, the half hour after which Payments stop by themselves), that
+every node has the cluster's zone configurations, that rebuilding is refused and nothing else is, the Payments
+tables' expiry and history settings, that every node's latency is shaped on the interface that holds its own
+address, and then walks every guided scenario that fits the cluster the way `tools/prove.py` walks them, recovering
+everything after each, and looks at the zone configurations once more. It leaves the instance healthy with Payments
+stopped. Name the parts to run only some of them; a name it does not know is an error, and nothing is run.
+
+One part runs only when it is named, because it takes the half hour it checks:
+
+    gcloud compute ssh chaos-demo --zone $Z --project $P --tunnel-through-iap --command \
+      'nohup python3 /tmp/vm_check.py idle_stop > /tmp/idle_stop.log 2>&1 < /dev/null &'
+
+It starts Payments, asks the panel nothing for 31 minutes, and then expects them stopped with the reason in the event
+list. It stops them at the end whatever happened, so it does not start when Payments already run: those are
+somebody's. Every request counts as somebody at the stage, so do not look at the stage meanwhile, and a page somebody
+else has open fails it without anything being wrong: the request logs of `chaos-demo` say whether one was, and those
+of `banko-demo` whether Banko's Platform page was, which asks the panel too.
 
 **Banko** (`banko_check.py`), about two minutes. It takes the public host of Banko's address, which its proxy
 forwards:

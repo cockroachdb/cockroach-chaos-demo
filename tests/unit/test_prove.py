@@ -1,5 +1,6 @@
 """The proof run's own plumbing, where a mistake lets something pass that was never looked at."""
 import subprocess
+import urllib.error
 
 import pytest
 
@@ -53,3 +54,24 @@ def test_a_restart_is_still_known_after_the_panel_itself_was_replaced(panel_log,
     with pytest.raises(prove.Failure, match="us-west-2c-n3 is being restarted"):
         prove.zone_configurations({})
 
+
+@pytest.mark.parametrize("broken", ["the panel did not come back with the setting", "the request that stops Payments"])
+def test_the_idle_stop_setting_is_taken_back_whatever_went_wrong_in_its_step(monkeypatch, broken):
+    """One minute is a setting for this step only: left behind, Payments stop under the steps that follow."""
+    composed = []
+
+    def compose(env):
+        composed.append(env["PAYMENTS_IDLE_STOP"])
+        if broken == "the panel did not come back with the setting" and len(composed) == 1:
+            raise prove.Failure("timed out waiting for the control plane to come back")
+
+    def api(method, path, *args, **kwargs):
+        if path == "/api/workload/stop" and broken == "the request that stops Payments":
+            raise urllib.error.URLError("connection refused")
+        return (500, {}) if path == "/api/workload/start" else (200, {"payments_idle_stop": 1})
+    monkeypatch.setattr(prove, "compose", compose)
+    monkeypatch.setattr(prove, "api", api)
+    monkeypatch.setattr(prove, "healthy", lambda *args: {"cluster": {"total_nodes": 6}})
+    with pytest.raises((prove.Failure, urllib.error.URLError)):
+        prove.payments_idle_stop({})
+    assert composed == ["1", "off"]

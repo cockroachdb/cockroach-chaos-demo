@@ -10,6 +10,7 @@ The cluster ends on the default preset (aws, multi-region) with payments stopped
 from __future__ import annotations
 
 import argparse
+import email.utils
 import html
 import http.cookiejar
 import json
@@ -340,6 +341,55 @@ def rebuild_switch(ev: dict, p) -> None:
           "the presenter still offers a rebuild, or does not say why it does not")
     check(ev["another change"] == 200 and after["total_nodes"] == nodes, "something other than a rebuild was refused, or the cluster changed")
     check(api("GET", "/api/system")[1].get("rebuild") is True, "rebuild did not come back on")
+
+
+def panel_clock() -> float:
+    """The time by the panel's clock, from the Date of an answer. Its events carry that clock's time, and under
+    Podman on a Mac it is the VM's, which is not always this machine's."""
+    with urllib.request.urlopen(PANEL + "/api/system", timeout=30) as r:
+        return email.utils.parsedate_to_datetime(r.headers["Date"]).timestamp()
+
+
+def payments_idle_stop(ev: dict) -> None:
+    """PAYMENTS_IDLE_STOP, for an instance many people share: Payments stop by themselves once nobody has had the
+    stage open for the minutes set, and the event list says why. A page that listens keeps them running for as long
+    as it does. Whatever asks the panel counts as somebody, this script included, so it asks nothing while it waits.
+    Anything else that asks meanwhile fails this step without anything being wrong: a stage or presenter page left
+    open in a browser, `tools/after-sleep.sh --watch`, `./run.sh status`, Banko's Platform page."""
+    nodes = healthy()["cluster"]["total_nodes"]
+    try:
+        compose({"PAYMENTS_IDLE_STOP": "1", "DEPLOYMENT_MODEL": "multi-region"})
+        healthy(nodes)
+        ev["the presenter is told, minutes"] = api("GET", "/api/system")[1].get("payments_idle_stop")
+        check(api("POST", "/api/workload/start")[0] == 200, "payments refused to start")
+        wait_for(lambda: state()["workload"]["tps"] > 50, 90, "payments to run")
+        sent, opened = 0, time.time()
+        with urllib.request.urlopen(PANEL + "/api/events", timeout=15) as page:  # what a stage page does: it listens
+            while time.time() - opened < 100:  # longer than the minute, and the half minute between two looks
+                sent += page.readline().startswith(b"data: ")
+        listened = state()["workload"]
+        ev["a page listened for"] = f"{time.time() - opened:.0f} s and was sent {sent} events"
+        ev["payments after that"] = f"{'running' if listened['running'] else 'stopped'}, {listened['tps']}/s"
+        last = panel_clock()
+        time.sleep(60 + 75)  # they stop at the first look a minute after the last request, and it looks every 30 s
+        s = state()
+        said = [e for e in s["events"] if e["text"].startswith("Payments stopped: nobody")]
+        ev["payments with nobody there"] = "running" if s["workload"]["running"] else "stopped"
+        ev["the event list says"] = said[-1]["text"] if said else None
+        ev["stopped after the last request"] = f"{said[-1]['ts'] - last:.0f} s" if said else None
+    finally:  # one minute is for this step only: whatever went wrong, the steps that follow get the default back
+        try:
+            api("POST", "/api/workload/stop")
+        finally:
+            compose({"PAYMENTS_IDLE_STOP": "off", "DEPLOYMENT_MODEL": "multi-region"})
+    healthy(nodes)
+    check(ev["the presenter is told, minutes"] == 1, "the panel does not report the setting")
+    check(sent >= 60 and listened["running"] and listened["tps"] > 50, "Payments stopped while a page was listening")
+    check(not s["workload"]["running"] and said, "Payments were still running 135 s after this script's last request. "
+          "Anything else that asks the panel keeps them running: a stage or presenter page open in a browser, "
+          "tools/after-sleep.sh --watch, ./run.sh status, Banko's Platform page. Close it and run this again")
+    check(58 <= said[-1]["ts"] - last <= 120, f"they stopped {ev['stopped after the last request']} after the last request, not a minute")
+    check(api("GET", "/api/system")[1].get("payments_idle_stop") is None, "the setting did not go back to off")
 
 
 # -- report --------------------------------------------------------------------------------------------------------
@@ -998,6 +1048,8 @@ def main() -> int:
 
     p.run("REBUILD=off: a rebuild is refused and not offered; everything else stays open",
           lambda ev: rebuild_switch(ev, p), long=True)
+    p.run("PAYMENTS_IDLE_STOP: Payments stop by themselves once nobody has the stage open, and not while a page listens",
+          payments_idle_stop, long=True)
 
     # ---- UI ----
     p.section = "Stage and presenter UI"

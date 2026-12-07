@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
 """Checks run on the hosted VM itself, after it was replaced: the cluster, the rebuild switch, the Payments tables'
 settings, where latency is shaped, and a walk through every guided scenario that fits the cluster, the way the proof
-run walks them. Standard library only. Ends with a summary; exit code 1 if anything failed."""
+run walks them. `idle_stop` runs only when it is named: it waits out the half hour after which Payments stop by
+themselves. Standard library only. Ends with a summary; exit code 1 if anything failed, and 2 for a part it does not
+know."""
 import json
+import os
 import subprocess
 import sys
 import time
 import urllib.error
 import urllib.request
 
-PANEL = "http://localhost:8088"
+PANEL = f"http://localhost:{os.environ.get('PANEL_PORT', '8088')}"
 T0 = time.time()
 results: list[tuple[str, bool]] = []
 
@@ -131,6 +134,8 @@ def cluster():
     check("the cluster keeps one day of its own history", list(kept.values()) == ["24:00:00", "168:00:00", "24:00:00"], str(kept))
     system = api("GET", "/api/system")[1]
     check("a license is configured", system.get("license") == "configured", str(system.get("license"))[:60])
+    check("Payments stop by themselves after half an hour with nobody at the stage", system.get("payments_idle_stop") == 30,
+          f"payments_idle_stop={system.get('payments_idle_stop')}")
     for path, marker in (("/static/stage/stage.js", "placeLabels"), ("/static/presenter/presenter.js", "applyRebuildLock"),
                          ("/static/shared/tips.js", "pressed")):
         code, body = api("GET", path)
@@ -247,9 +252,44 @@ def final():
     zone_configurations()
 
 
+def idle_stop():
+    """Payments stop by themselves when nobody is at the stage."""
+    minutes = api("GET", "/api/system")[1].get("payments_idle_stop")
+    if not check("the panel says after how many minutes", isinstance(minutes, int) and minutes > 0, f"payments_idle_stop={minutes}"):
+        return
+    # This check starts Payments and stops them whatever happens. Payments that run already are somebody's, and the
+    # page they have open would keep them running through the wait.
+    if not check("nobody else has Payments running", not state()["workload"]["running"],
+                 "they are already running: somebody is presenting, or left them on. Stop them from the stage or run this later"):
+        return
+    check("Payments start", api("POST", "/api/workload/start")[0] == 200)
+    try:
+        wait_for(lambda: state()["workload"]["tps"] > 50, 240, "payments to run")
+        # Whatever asks the panel counts as somebody at the stage, this script included: so it asks nothing while it
+        # waits. A page somebody opens meanwhile starts the wait again, and the check then fails without anything
+        # being wrong.
+        asked = time.time()
+        note(f"asking nothing for {minutes} min and a bit")
+        time.sleep(minutes * 60 + 75)
+        s = state()
+        said = [e for e in s["events"] if e["text"].startswith("Payments stopped: nobody")]
+        check("Payments stopped by themselves, and the stage says why", not s["workload"]["running"] and bool(said),
+              said[-1]["text"] if said else f"payments running: {s['workload']['running']}; was a page open meanwhile?")
+        if said:
+            after = said[-1]["ts"] - asked
+            check(f"they stopped {minutes} min after the last request, not before", minutes * 60 - 2 <= after <= minutes * 60 + 60, f"{after:.0f} s after it")
+    finally:
+        api("POST", "/api/workload/stop")  # whatever went wrong above, this check does not leave them running
+
+
+PARTS = (cluster, rebuild_switch, payments_tables, shaping, scenarios, final, idle_stop)
 only = set(sys.argv[1:])
-for part in (cluster, rebuild_switch, payments_tables, shaping, scenarios, final):
-    if not only or part.__name__ in only:
+unknown = sorted(only - {part.__name__ for part in PARTS})
+if unknown:  # a misspelt name would run nothing and report that nothing failed
+    print(f"no such part: {', '.join(unknown)}. The parts are: {', '.join(part.__name__ for part in PARTS)}", file=sys.stderr)
+    sys.exit(2)
+for part in PARTS:
+    if part.__name__ in only or (not only and part is not idle_stop):
         note(f"--- {part.__doc__.strip()}")
         section(part)
 failed = [name for name, ok in results if not ok]

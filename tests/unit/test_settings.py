@@ -71,3 +71,28 @@ def test_rebuild_is_allowed_unless_an_instance_switches_it_off():
 def test_a_misspelt_rebuild_setting_stops_the_panel_rather_than_leaving_rebuild_on():
     with pytest.raises(ValueError, match="REBUILD must be on or off"):
         Settings.from_env({"REBUILD": "of"})
+
+
+def test_payments_stop_by_themselves_only_where_an_instance_asks_for_it():
+    """PAYMENTS_IDLE_STOP is for an instance many people share: Payments somebody left running load its cluster for
+    days. On a laptop the presenter decides."""
+    assert Settings.from_env({}).payments_idle_stop is None
+    assert Settings.from_env({"PAYMENTS_IDLE_STOP": " "}).payments_idle_stop is None
+    assert Settings.from_env({"PAYMENTS_IDLE_STOP": " Off "}).payments_idle_stop is None
+    assert Settings.from_env({"PAYMENTS_IDLE_STOP": "30"}).payments_idle_stop == 30
+    assert Settings.from_env({"PAYMENTS_IDLE_STOP": " 1 "}).payments_idle_stop == 1
+
+
+@pytest.mark.parametrize("value", ["30m", "0", "-5", "1.5", "on"])
+def test_a_misspelt_idle_stop_stops_the_panel_rather_than_reading_as_never(value):
+    with pytest.raises(ValueError, match="PAYMENTS_IDLE_STOP must be off or a whole number of minutes"):
+        Settings.from_env({"PAYMENTS_IDLE_STOP": value})
+
+
+def test_the_idle_stop_reaches_the_panel_and_the_hosted_instance_asks_for_it():
+    """The compose file hands the panel each setting by name, so one it does not name never arrives; and the hosted
+    VM writes its own .env at boot, where the half hour is asked for."""
+    root = Path(__file__).resolve().parents[2]
+    assert "      PAYMENTS_IDLE_STOP: ${PAYMENTS_IDLE_STOP:-off}\n" in (root / "docker-compose.yml").read_text()
+    assert '      echo "PAYMENTS_IDLE_STOP=30"\n' in (root / "deploy" / "gcp" / "startup.sh").read_text()
+    assert "\n# PAYMENTS_IDLE_STOP=30\n" in (root / ".env.example").read_text()
