@@ -259,8 +259,9 @@ def idle_stop():
         return
     # This check starts Payments and stops them whatever happens. Payments that run already are somebody's, and the
     # page they have open would keep them running through the wait.
-    if not check("nobody else has Payments running", not state()["workload"]["running"],
-                 "they are already running: somebody is presenting, or left them on. Stop them from the stage or run this later"):
+    theirs = state()["workload"]["running"]
+    if not check("nobody else has Payments running", not theirs, "they are already running: somebody is presenting, or "
+                 "left them on. Stop them from the stage or run this later" if theirs else ""):
         return
     check("Payments start", api("POST", "/api/workload/start")[0] == 200)
     try:

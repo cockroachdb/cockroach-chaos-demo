@@ -49,6 +49,21 @@ def test_a_part_that_does_not_exist_is_an_error_and_nothing_is_run():
     assert panel.asked == [] and "SUMMARY" not in r.stdout
 
 
+def test_idle_stop_gives_no_reason_for_refusing_when_it_does_not_refuse():
+    """Its line about Payments already running is the reason for a refusal, and read wrongly behind a PASS."""
+    panel = Panel({"/api/system": {"payments_idle_stop": 30},
+                   "/api/state": {"workload": {"running": False, "tps": 0}, "events": []}})
+    check = subprocess.Popen([sys.executable, str(SCRIPT), "idle_stop"], stdout=subprocess.PIPE, text=True,
+                             env={**os.environ, "PANEL_PORT": str(panel.server.server_address[1])})
+    try:
+        said = next(line for line in check.stdout if "nobody else has Payments running" in line)
+    finally:
+        check.kill()  # it would go on to wait out the half hour
+        check.wait()
+        panel.server.shutdown()
+    assert "PASS" in said and "already running" not in said
+
+
 def test_idle_stop_leaves_payments_alone_that_somebody_else_started():
     """It starts Payments, waits out the half hour and stops them whatever happened. On an instance where somebody is
     presenting that would end theirs, and the check would fail anyway: their page is what keeps Payments running."""
