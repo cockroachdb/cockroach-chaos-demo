@@ -73,6 +73,15 @@ class Chaos:
         with self._flag_lock:
             return down | set(self._isolated)
 
+    def undisturbed(self, containers=None) -> bool:
+        """Every node runs on the cluster's network and nothing is applied to any of them."""
+        containers = containers if containers is not None else self._containers()
+        with self._flag_lock:
+            if self._brownouts or self._isolated:
+                return False
+        return all(c is not None and c.running and self._network in c.ips
+                   for c in (containers.get(n.name) for n in self.topology().nodes))
+
     # -- commands --
 
     def act(self, action: str, kind: str, value: str, *, confirm: bool = False,
@@ -142,6 +151,40 @@ class Chaos:
         with self._lock:
             wanted = set(names)
             return self._apply([n for n in self.topology().nodes if n.name in wanted])
+
+    def restart(self, name: str, announce=lambda: None) -> list[str] | None:
+        """Give one node a new process, for the supervisor. Refused (None) unless the cluster is undisturbed, so it
+        never adds to what somebody asked for or brings back a node they took down; and it holds the lock every
+        action takes, so none lands between the stop and the start. `announce` is called once the node is certain
+        to be asked to stop, and before it is: an error raised before that means nothing was touched, and one
+        raised after it that the node may be down or without its latency shaping."""
+        with self._lock:
+            node = next((n for n in self.topology().nodes if n.name == name), None)
+            if node is None or self._busy() or not self.undisturbed():
+                return None
+            announce()
+            warnings = []
+            try:
+                self._docker.stop(name)
+            except DockerError as e:  # it may have stopped the node all the same, so the start is asked for regardless
+                warnings.append(f"stopping {name} failed: {e}")
+            self._docker.start(name)
+            return warnings + self._apply([node])
+
+    def revive(self, name: str, since: float) -> tuple[bool, list[str]] | None:
+        """Start a node that the supervisor's own restart left stopped, and give it its latency shaping. Answers
+        whether it had to start it, and the shaping's warnings. None when somebody's action has ended since `since`
+        (what `last_action_at` read when that restart was announced) or the container is gone: a node that is down
+        after somebody acted is down by their choice. It takes the lock every action takes and looks only then, so
+        it never starts a node that an action under way has just counted as down."""
+        with self._lock:
+            node = next((n for n in self.topology().nodes if n.name == name), None)
+            container = self._containers().get(name)
+            if node is None or container is None or self.last_action_at != since:
+                return None
+            if not container.running:
+                self._docker.start(name)
+            return not container.running, self._apply([node])
 
     def reset(self) -> None:
         with self._flag_lock:

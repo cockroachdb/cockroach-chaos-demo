@@ -341,6 +341,20 @@ seconds had a copy of all of it to rebuild on other nodes and move back. So when
 `obs.ash.compaction.retention_period` to 24 hours: DB Console graphs older than a day are coarse, and older than a
 week are gone. A cluster built before this keeps the defaults until it is rebuilt or the three are set by hand.
 
+**A node that runs without the cluster's zone configurations is restarted.** A CockroachDB node reads them when it
+starts, which normally takes seconds, and follows their changes from then on. Until it has them it is live and serves
+SQL, but for the ranges it leads it collects no garbage, splits and merges nothing and moves no replica, and nothing
+on the stage shows it: left that way for days, its disk fills with rows that expired long ago. Each node reports the
+age of its zone configurations (`spanconfig.kvsubscriber.update_behind_nanos`: seconds on a healthy node, the time
+since 1970 on one that has none yet), `/api/state` carries every node's reading under `traffic.health`, and a new
+process gets them in seconds. So the control plane restarts a node that has been up five minutes and has got none
+since it started, once the cluster has been whole and left alone for five minutes: every node up, live and on the
+network, no chaos applied or asked for, no cluster operation, no scenario step. One node at a time, each at most
+twice an hour. The event list says "is being restarted: it has been running without the cluster's zone
+configurations" before the node goes, and the control plane's log says when it first saw the node that way. The
+restart is looked after for a minute: a node found stopped in that time is started again, five times at most, unless
+somebody has acted on the cluster meanwhile.
+
 ## Podman
 
 Rootless Podman works (it is the main test platform). If `/var/run/docker.sock` isn't linked to the Podman
@@ -378,6 +392,15 @@ to run `./run.sh down --legacy`. If your `.env` pins an old `CRDB_VERSION`, remo
   `tools/after-sleep.sh --watch` keeps checking every ten seconds. Watching, it acts only on a clock that is behind
   or an address list that stays short: a node you took down, a cluster being built and a slow VM are left alone. A
   restart starts every node, so one that chaos had stopped comes back with the rest.
+- **A node was restarted by itself, with "it has been running without the cluster's zone configurations"** in the
+  event list: see "A node that runs without the cluster's zone configurations is restarted" under Configuration. A
+  node that is "still without" them after two tries is left alone until the hour is over: look in its log
+  (`cockroach-data/logs`) for `spanconfig-subscriber`. "did not start again after its restart" means the control
+  plane stopped the node and could not start it: it tries again every few seconds, and its log
+  (`docker logs crdb-chaos-control-plane`) says why. "does not stay up after its restart" means the node's new
+  process ended five times within that minute, and the node's own log says why. "is left stopped" means somebody
+  used chaos or Recover while the control plane was still trying, so the node is theirs. Recover starts a node that
+  any of the three left down.
 - **Nodes die with `disk stall detected` or keep flapping**: the laptop is overloaded, not the disk full. Check
   `podman machine ssh -- top` (or Docker Desktop's resource view): a load average far above the CPU count means CPU
   starvation. Stop other database containers you don't need, give the VM enough memory, and prune old images

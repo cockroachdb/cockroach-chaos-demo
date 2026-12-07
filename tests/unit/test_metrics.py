@@ -62,3 +62,40 @@ def test_cluster_reports_p50_p95_and_p99():
     m.poll([("a", "r1", "10.0.1.11")])
     c = m.status()["cluster"]
     assert c["p50_ms"] is not None and c["p50_ms"] <= c["p95_ms"] <= c["p99_ms"]
+
+
+# The two lines as a v26.4.2 node prints them. A node that never received the zone configurations has no time of a
+# last update, and reports the time since 1970.
+HAS_THEM = ('spanconfig_kvsubscriber_update_behind_nanos{node_id="1"} 3.150685944e+09\n'
+            'sys_uptime{node_id="1"} 17563\n')
+NEVER_GOT_THEM = ('spanconfig_kvsubscriber_update_behind_nanos{node_id="2"} 1.796617805e+18\n'
+                  'sys_uptime{node_id="2"} 600\n')
+
+
+def test_each_node_that_answers_says_how_old_its_zone_configurations_are():
+    """Read from the status page the traffic comes from, so it costs no second request."""
+    pages = {"10.0.1.11": VARS_1 + HAS_THEM, "10.0.2.11": VARS_1 + NEVER_GOT_THEM}
+    m = Metrics(fetch=lambda ip: pages.get(ip), clock=lambda: 0.0)
+    m.poll([("a", "r1", "10.0.1.11"), ("b", "r2", "10.0.2.11"), ("c", "r2", "10.0.2.12")])
+    readings = m.health()["nodes"]
+    assert readings == {"a": {"settings_behind_s": 3.2, "uptime_s": 17563.0},
+                        "b": {"settings_behind_s": 1796617805.0, "uptime_s": 600.0}}  # c did not answer: no reading
+    assert m.status()["health"] == readings  # and the state the stage and the checks read carries them
+
+
+def test_a_reading_is_only_as_new_as_its_poll():
+    """Whoever acts on a reading has to know it is not the one already seen: every poll has a number, and a node
+    that stopped answering, or a page without the two values, leaves no reading at all."""
+    pages = {"10.0.1.11": VARS_1 + HAS_THEM}
+    m = Metrics(fetch=lambda ip: pages.get(ip), clock=lambda: 0.0)
+    nodes = [("a", "r1", "10.0.1.11")]
+    assert m.health() == {"poll": 0, "nodes": {}}
+    m.poll(nodes)
+    first = m.health()
+    assert first["poll"] == 1 and "a" in first["nodes"]
+    pages["10.0.1.11"] = None
+    m.poll(nodes)
+    assert m.health() == {"poll": 2, "nodes": {}}
+    pages["10.0.1.11"] = VARS_1 + 'sys_uptime{node_id="1"} 17563\n'  # e.g. a version that renamed the other value
+    m.poll(nodes)
+    assert m.health() == {"poll": 3, "nodes": {}}

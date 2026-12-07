@@ -56,7 +56,6 @@ def main() -> None:
     provisioner.on_teardown.append(chaos.reset)
     elastic = Elastic(docker, provisioner, lb, operations, chaos, settings, connect=connect, catalog=catalog)
     booth = Booth(chaos, store, events, busy=busy)
-    supervisor = Supervisor(docker, provisioner, chaos, events, busy=busy)
     workload = Workload(partial(connect, dbname="chaos", timeout=3, statement_timeout="5s"),
                         host=settings.haproxy_container, events=events)
     chaos.on_disrupt.append(workload.mark_failure)
@@ -100,6 +99,8 @@ def main() -> None:
                                           "traffic": metrics.status(), "workload": workload.status(),
                                           "scenario": scenarios.status(), "cdc": cdc.status() if cdc else None})
     workload.cluster = collector.latest  # homed workers pick their gateway from the latest snapshot
+    supervisor = Supervisor(docker, provisioner, chaos, events, busy=busy, health=metrics.health, scenario=scenarios.status,
+                            live=lambda: {n["name"] for n in collector.latest()["nodes"] if n["liveness"] == "live"})
     app = create_app(settings=settings, provisioner=provisioner, collector=collector, operations=operations,
                      load_topology=load_topology, chaos=chaos, elastic=elastic, booth=booth, store=store,
                      events=events, catalog=catalog, workload=workload, scenarios=scenarios, system_info=system_info)

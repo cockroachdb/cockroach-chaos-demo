@@ -77,6 +77,27 @@ def healthy(nodes, timeout=1800):
     return wait_for(ok, timeout, f"a healthy cluster of {nodes} nodes")
 
 
+def zone_configurations():
+    """Every node has the cluster's zone configurations: seconds old on a healthy node, the time since 1970 on one
+    that has none yet (and 0 from a process too young to say). A node without them is live and serves SQL, and for
+    the ranges it leads it collects no garbage and rebalances nothing, so the disk fills with rows that have long
+    expired. The panel restarts one it finds."""
+    def readings():
+        s = state()
+        told = (s.get("traffic") or {}).get("health") or {}
+        return {n["name"]: (told.get(n["name"]) or {}).get("settings_behind_s") for n in s["nodes"]}
+
+    def all_have():
+        behind = readings()
+        return behind if behind and all(v is not None and 0 < v < 60 for v in behind.values()) else None
+    try:
+        behind = wait_for(all_have, 120, "every node's zone configurations")
+        check("every node has the cluster's zone configurations", True, f"{min(behind.values()):g} to {max(behind.values()):g} s old")
+    except TimeoutError:
+        late = {name: v for name, v in readings().items() if v is None or not 0 < v < 60}
+        check("every node has the cluster's zone configurations", False, f"seconds old, None for no answer: {late}")
+
+
 def section(fn):
     try:
         fn()
@@ -98,6 +119,7 @@ def cluster():
     check("three regions of three nodes", sorted(len(r["nodes"]) for r in s["regions"]) == [3, 3, 3],
           str({r["name"]: len(r["nodes"]) for r in s["regions"]}))
     check("Payments are not running after boot", not s["workload"]["running"])
+    zone_configurations()
     # A day of 10-second metrics, a week of 30-minute ones, a day of session history: set when the cluster was built.
     def keeps(name):
         try:
@@ -222,6 +244,7 @@ def final():
     check("no money was lost in any of it", w["money_lost"] in (0, None), f"lost {w['money_lost']}, failed transfers {w['failed_total']}")
     check("the last operation did not fail", (s.get("operation") or {}).get("status") != "failed", str((s.get("operation") or {}).get("error"))[:120])
     check("rebuild is still switched off", api("GET", "/api/system")[1].get("rebuild") is False)
+    zone_configurations()
 
 
 only = set(sys.argv[1:])

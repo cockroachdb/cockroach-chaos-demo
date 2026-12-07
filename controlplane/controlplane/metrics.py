@@ -1,4 +1,6 @@
-"""Cluster-side traffic from each node's /_status/vars: works for any client, including Banko."""
+"""Cluster-side traffic from each node's /_status/vars: works for any client, including Banko.
+
+The same page says whether the node has the cluster's zone configurations, which the supervisor watches."""
 from __future__ import annotations
 
 import logging
@@ -14,6 +16,9 @@ log = logging.getLogger(__name__)
 COUNTERS = {"sql_query_count": "stmt_s", "sql_txn_latency_count": "txn_s", "sql_txn_abort_count": "aborts_s",
             "sql_failure_count": "errors_s", "txn_restarts_sum": "retries_s"}
 GAUGES = {"sql_conns": "conns"}
+# How long ago the node last heard about the cluster's zone configurations (the time since 1970 if it never has),
+# and how long its process has been up.
+SETTINGS_BEHIND, UPTIME = "spanconfig_kvsubscriber_update_behind_nanos", "sys_uptime"
 HISTORY_POINTS = 60  # 2 minutes at the 2 s poll interval
 
 
@@ -29,7 +34,7 @@ def parse_vars(text: str) -> tuple[dict[str, float], list[tuple[float, float]]]:
             if name == "sql_service_latency_bucket":
                 le = head.split('le="', 1)[1].split('"', 1)[0]
                 buckets.append((float("inf") if le == "+Inf" else float(le), float(value)))
-            elif name in COUNTERS or name in GAUGES:
+            elif name in COUNTERS or name in GAUGES or name in (SETTINGS_BEHIND, UPTIME):
                 scalars[name] = float(value)
         except (ValueError, IndexError):
             continue
@@ -76,7 +81,8 @@ class Metrics:
         self._interval = interval
         self._lock = threading.Lock()
         self._prev: dict[str, tuple[float, dict, list]] = {}
-        self._status: dict = {"cluster": None, "regions": {}, "nodes": {}, "history": []}
+        self._status: dict = {"cluster": None, "regions": {}, "nodes": {}, "history": [], "health": {}}
+        self._polls = 0
         self._history: deque = deque(maxlen=HISTORY_POINTS)
         self._pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="metrics")
         self._stop = threading.Event()
@@ -86,6 +92,7 @@ class Metrics:
         now = self._clock()
         pages = list(self._pool.map(lambda n: self._fetch(n[2]), nodes))
         per_node: dict[str, dict | None] = {}
+        health: dict[str, dict] = {}  # only the nodes that answered this time: an old reading is not a reading
         prev_buckets, cur_buckets = [], []
         for (name, region, _), page in zip(nodes, pages):
             if page is None:
@@ -93,6 +100,8 @@ class Metrics:
                 self._prev.pop(name, None)
                 continue
             scalars, buckets = parse_vars(page)
+            if SETTINGS_BEHIND in scalars and UPTIME in scalars:
+                health[name] = {"settings_behind_s": round(scalars[SETTINGS_BEHIND] / 1e9, 1), "uptime_s": scalars[UPTIME]}
             last = self._prev.get(name)
             self._prev[name] = (now, scalars, buckets)
             if last is None:
@@ -120,7 +129,9 @@ class Metrics:
                 cluster[key] = self._merged_quantile(q, prev_buckets, cur_buckets)
             self._history.append({"ts": now, "regions": {r: v["txn_s"] for r, v in regions.items()}})
         with self._lock:
-            self._status = {"cluster": cluster, "regions": regions, "nodes": per_node, "history": list(self._history)}
+            self._polls += 1
+            self._status = {"cluster": cluster, "regions": regions, "nodes": per_node, "history": list(self._history),
+                            "health": health}
 
     @staticmethod
     def _merged_quantile(q: float, prev_sets, cur_sets) -> float | None:
@@ -136,6 +147,11 @@ class Metrics:
     def status(self) -> dict:
         with self._lock:
             return self._status
+
+    def health(self) -> dict:
+        """Each answering node's reading from the latest poll, and that poll's number."""
+        with self._lock:
+            return {"poll": self._polls, "nodes": self._status["health"]}
 
     def start(self, nodes: Callable[[], list[tuple[str, str, str]]]) -> None:
         def loop():

@@ -142,6 +142,42 @@ def sql(query: str, *, db: str = "defaultdb", one=False):
         return cur.fetchone() if one else cur.fetchall()
 
 
+def restarts_for_zone_configurations() -> list[str]:
+    """What the panel's log says about nodes it restarted because they ran without the cluster's zone configurations."""
+    logged = subprocess.run([CLI, "logs", "crdb-chaos-control-plane"], capture_output=True, text=True, timeout=60, cwd=ROOT)
+    if logged.returncode != 0:  # a log that cannot be read is not a log without restarts
+        raise Failure(f"could not read the panel's log: {(logged.stderr or logged.stdout).strip()[-300:]}")
+    return [line for line in (logged.stdout + logged.stderr).splitlines() if "is being restarted: it runs without" in line]
+
+
+KNOWN: set[str] = set()  # such restarts as are accounted for: the log's when the proof began, and those a check reported
+CARRIED: list[str] = []  # those read from a log that went with its container, kept for the check that follows
+
+
+def restarts_since_last_asked() -> list[str]:
+    fresh = [line for line in restarts_for_zone_configurations() if line not in KNOWN]
+    KNOWN.update(fresh)
+    return fresh
+
+
+def zone_configurations(ev: dict) -> None:
+    """Every node has the cluster's zone configurations, and the panel never had to restart one to get them there.
+    A node without them is live and serves SQL, so no other step would notice it; for the ranges it leads it
+    collects no garbage and rebalances nothing. The panel restarts such a node and says so in its log. A node
+    reports 0 before it can say, and the time since 1970 until it has any."""
+    def all_have():
+        s = state()
+        told = (s.get("traffic") or {}).get("health") or {}
+        behind = {n["name"]: (told.get(n["name"]) or {}).get("settings_behind_s") for n in s["nodes"]}
+        return behind if behind and all(v is not None and 0 < v < 60 for v in behind.values()) else None
+    behind = wait_for(all_have, 120, "every node to report zone configurations less than a minute old")
+    ev["zone configurations, seconds old"] = f"{min(behind.values()):g} to {max(behind.values()):g} on {len(behind)} nodes"
+    restarts = CARRIED + restarts_since_last_asked()
+    CARRIED.clear()
+    ev["nodes the panel restarted for it"] = restarts or "none"
+    check(not restarts, f"the panel restarted a node that ran without zone configurations: {restarts[-1][-160:] if restarts else ''}")
+
+
 def payments_through_region_changes(ev: dict, region: str = "ap-northeast-1") -> None:
     """A region joins and leaves while Payments runs. It takes its share of the customers and hands them back, the
     database ends as it began, and every second in between sees payments commit."""
@@ -259,11 +295,17 @@ def rtt(from_node: str, to_ip: str) -> float | None:
 
 
 def compose(env_extra: dict):
+    """Start the panel again with other settings. Its new container starts a new log, so what the old one says about
+    restarts is read first; and the settings are changed whether or not that could be read, since half the calls
+    here are the ones that put a setting back."""
     dc = [CLI, "compose"]
     env = {**os.environ, **env_extra}
-    sh(*dc, "up", "-d", "control-plane", env=env, timeout=600)
-    wait_for(lambda: api("GET", "/api/state")[0] == 200 and (state().get("operation") or {}).get("status") != "running",
-             240, "the control plane to come back")
+    try:
+        CARRIED.extend(restarts_since_last_asked())
+    finally:
+        sh(*dc, "up", "-d", "control-plane", env=env, timeout=600)
+        wait_for(lambda: api("GET", "/api/state")[0] == 200 and (state().get("operation") or {}).get("status") != "running",
+                 240, "the control plane to come back")
 
 
 def rebuild_switch(ev: dict, p) -> None:
@@ -450,6 +492,7 @@ def main() -> int:
     print(f"Proof run ({'quick' if args.quick else 'full'}): writing {out}/index.html", flush=True)
 
     check(api("GET", "/api/state")[0] == 200, "the control plane isn't answering: run ./run.sh up first")
+    restarts_since_last_asked()  # what the panel's log holds already is not this run's
     p.meta = {"mode": "quick" if args.quick else "full", "runtime": CLI,
               "cockroach": sh(CLI, "image", "inspect", "--format", "{{index .RepoTags 0}}", "docker.io/cockroachdb/cockroach:v26.4.2",
                               check_rc=False).strip() or "v26.4.2",
@@ -511,6 +554,7 @@ def main() -> int:
         check(list(kept.values()) == [timedelta(hours=24), timedelta(hours=168), timedelta(hours=24)],
               f"the cluster keeps more of its own history than a day of detail and a week of 30-minute samples: {ev['its own history kept']}")
     p.run("Bootstrap applied cluster settings and map locations", settings)
+    p.run("Every node has the cluster's zone configurations", zone_configurations)
 
     def banko(ev):
         rows = sql('SELECT region, "primary", secondary FROM [SHOW REGIONS FROM DATABASE defaultdb]')
@@ -721,6 +765,7 @@ def main() -> int:
         ev.update({"event": event, "restarted within": f"{time.time() - t0:.0f} s"})
         healthy()
     p.run("Supervisor restarts a node that stopped on a fatal error", supervisor)
+    p.run("After the chaos every node has the cluster's zone configurations, and none was restarted for them", zone_configurations)
 
     # ---- payments ----
     p.section = "Payments workload, retries and metrics"
@@ -873,6 +918,8 @@ def main() -> int:
             p._record(f"Scenario: {sc['title']}", "skip", 0.0, {}, f"proved in the {own_section[sc['id']]} section")
             continue
         p.run(f"Scenario: {sc['title']}", scenario_check(sc), long=True)
+    p.run("After the scenarios every node has the cluster's zone configurations, and none was restarted for them",
+          zone_configurations, long=True)
 
     p.section = "Elasticity"
 
@@ -1272,6 +1319,7 @@ def main() -> int:
         api("POST", "/api/cluster/latency", {"setting": "realistic"})
         ev.update({"cluster": f"{s['cluster']['preset']} {s['cluster']['model']} {s['cluster']['live_nodes']}/{s['cluster']['total_nodes']}"})
     p.run("Cluster restored to the default (aws, multi-region, 6 nodes)", restore)
+    p.run("At the end every node has the cluster's zone configurations, and none was restarted for them", zone_configurations)
 
     summary = {k: sum(r["status"] == k for r in p.results) for k in ("pass", "fail", "skip")}
     print(f"\n{summary['pass']} passed, {summary['fail']} failed, {summary['skip']} skipped in "
