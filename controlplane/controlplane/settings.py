@@ -49,7 +49,7 @@ class Settings:
             raise ValueError(f"PAYMENTS_IDLE_STOP must be off or a whole number of minutes, not {idle!r}")
 
         return cls(
-            crdb_version=get("CRDB_VERSION", "v26.4.2"),
+            crdb_version=get("CRDB_VERSION", "v26.4.3"),
             preset=get("PRESET", "aws"),
             subnet=get("CHAOS_SUBNET", "10.77.0.0/16"),
             network=get("CHAOS_NETWORK", "crdb-chaos"),

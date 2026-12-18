@@ -30,7 +30,7 @@ variable "nodes_per_region" {
 variable "crdb_version" {
   description = "CockroachDB version the cluster runs."
   type        = string
-  default     = "v26.4.2"
+  default     = "v26.4.3"
 }
 
 variable "preset" {

@@ -7,7 +7,7 @@ from controlplane.settings import Settings
 
 def test_defaults_match_the_spec():
     s = Settings.from_env({})
-    assert s.crdb_version == "v26.4.2"
+    assert s.crdb_version == "v26.4.3"
     assert s.preset == "aws"
     assert s.subnet == "10.77.0.0/16"
     assert s.network == "crdb-chaos"

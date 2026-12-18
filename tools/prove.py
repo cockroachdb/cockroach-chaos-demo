@@ -544,8 +544,8 @@ def main() -> int:
     check(api("GET", "/api/state")[0] == 200, "the control plane isn't answering: run ./run.sh up first")
     restarts_since_last_asked()  # what the panel's log holds already is not this run's
     p.meta = {"mode": "quick" if args.quick else "full", "runtime": CLI,
-              "cockroach": sh(CLI, "image", "inspect", "--format", "{{index .RepoTags 0}}", "docker.io/cockroachdb/cockroach:v26.4.2",
-                              check_rc=False).strip() or "v26.4.2",
+              "cockroach": sh(CLI, "image", "inspect", "--format", "{{index .RepoTags 0}}", "docker.io/cockroachdb/cockroach:v26.4.3",
+                              check_rc=False).strip() or "v26.4.3",
               "node": sh("node", "--version").strip(), "started": time.strftime("%Y-%m-%d %H:%M")}
 
     # ---- environment ----
@@ -667,7 +667,7 @@ def main() -> int:
     from controlplane.netem import rtt_ms
     from controlplane.topology import load_preset
     catalog = load_catalog(ROOT / "catalog" / "regions.yaml")
-    aws = load_preset(ROOT / "presets", "aws", catalog, default_version="v26.4.2", subnet="10.77.0.0/16", max_nodes=15)
+    aws = load_preset(ROOT / "presets", "aws", catalog, default_version="v26.4.3", subnet="10.77.0.0/16", max_nodes=15)
     reg = {r.name: r for r in aws.regions}
 
     def latency(ev):
@@ -1162,7 +1162,7 @@ def main() -> int:
         listed = [e["name"] for e in api("GET", "/api/explainers")[1]]
         page = api("GET", "/explainer/chaos")[1]
         from controlplane.explainers import render_chaos
-        azure = load_preset(ROOT / "presets", "azure", catalog, default_version="v26.4.2", subnet="10.77.0.0/16", max_nodes=15)
+        azure = load_preset(ROOT / "presets", "azure", catalog, default_version="v26.4.3", subnet="10.77.0.0/16", max_nodes=15)
         html_ = render_chaos((ROOT / "web" / "explainers" / "chaos.html").read_text(), azure, catalog, "Contoso Pay")
         r = browser(p, [{"do": "open", "url": f"{PANEL}/explainer/chaos?capture=1&t=20", "settle": 4000},
                         {"do": "shot", "file": p.shot("explainer-chaos")}])
