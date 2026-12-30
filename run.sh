@@ -133,7 +133,15 @@ cmd_down() {
   echo "Stopped."
 }
 
-cmd_status() { curl -fsS "$PANEL/api/state" | python3 -c "$STATUS_PY"; }
+cmd_status() {
+  local state
+  if ! state=$(curl -fsS -m 10 "$PANEL/api/state"); then
+    echo "The control plane does not answer at $PANEL. ./run.sh up starts it; after the laptop slept," \
+         "tools/after-sleep.sh puts the clock and the nodes right." >&2
+    exit 1
+  fi
+  printf '%s' "$state" | python3 -c "$STATUS_PY"
+}
 
 cmd_prefetch() {
   $DOCKER pull "docker.io/cockroachdb/cockroach:${CRDB_VERSION}"

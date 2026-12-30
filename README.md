@@ -387,6 +387,8 @@ to run `./run.sh down --legacy`. If your `.env` pins an old `CRDB_VERSION`, remo
   error; the control plane starts that node again too ("started again after its start failed"). To avoid all of it
   during a demo, keep the Mac plugged in and awake (`caffeinate -s`, lid open): Caffeine-style apps don't stop
   lid-closed, maintenance or thermal sleep.
+- **`./run.sh status` says the control plane does not answer**: it is not running (`./run.sh up`), or the laptop
+  has only just woken and the container VM is not forwarding the port yet: `tools/after-sleep.sh`, next point.
 - **After a long sleep a node is running but never live, a recovered node does not come back, or an added node
   "did not join"** (Podman on a Mac): a jump of the VM's clock by more than about two hours expires the addresses
   the nodes have announced to each other, and they announce themselves again only once an hour. Until then a node
