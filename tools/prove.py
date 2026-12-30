@@ -35,6 +35,7 @@ PANEL = f"http://localhost:{os.environ.get('PANEL_PORT', '8088')}"
 CLI = "docker" if shutil.which("docker") else "podman"
 HELPER = "crdb-chaos-control-plane:local"
 FORBIDDEN = ("docker", "container", "podman", "localhost")
+STEP_S = 1200  # a scenario step may run this long: longer than the step itself waits, so its own words are read
 
 
 class Failure(AssertionError):
@@ -950,7 +951,7 @@ def main() -> int:
             wait_for(lambda: not cur()["busy"], 900, "the scenario to prepare")
             for _ in range(sc["steps"]):
                 api("POST", "/api/scenarios/next")
-                wait_for(lambda: not cur()["busy"], 900, "the step to finish")
+                wait_for(lambda: not cur()["busy"], STEP_S, "the step to finish")
             steps = cur()["steps"]
             api("POST", "/api/scenarios/stop")
             for st in steps:

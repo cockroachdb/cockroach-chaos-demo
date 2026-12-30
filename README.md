@@ -310,6 +310,9 @@ The playlist (`/explainer/playlist`, or `E` on the stage) loops every explainer 
 Point Banko at the SQL URL above. This repo configures `defaultdb` as a multi-region database (Banko detects the
 regions), and adding a region live adds it to `defaultdb` too. Realistic latency slows Banko's loader; switch it off
 in the presenter console if needed. Rebuilding with another preset wipes `defaultdb`: restart Banko afterwards.
+A switch of the survival goal changes `defaultdb` as well, and a node moves one range at a time, so with Banko's tables
+on the cluster a switch takes minutes. The ZONE vs REGION survival scenario waits for the Payments replicas, up to
+fifteen minutes a switch, and the stage says once a minute how many ranges are still to move.
 A containerized Banko can join the `crdb-chaos` network and use `postgresql://root@haproxy:26257/defaultdb?sslmode=disable`.
 
 ## LangGraph agents

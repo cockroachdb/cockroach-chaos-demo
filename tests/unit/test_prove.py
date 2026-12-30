@@ -75,3 +75,9 @@ def test_the_idle_stop_setting_is_taken_back_whatever_went_wrong_in_its_step(mon
     with pytest.raises((prove.Failure, urllib.error.URLError)):
         prove.payments_idle_stop({})
     assert composed == ["1", "off"]
+
+
+def test_the_proof_waits_longer_for_a_step_than_the_step_waits_for_a_placement():
+    """Or a slow placement would be reported as a step that did not finish, without the step's own words."""
+    from controlplane.scenarios import library
+    assert prove.STEP_S >= library.PLACEMENT_S + 120

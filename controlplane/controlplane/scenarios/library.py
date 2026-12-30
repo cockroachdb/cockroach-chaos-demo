@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 import threading
 import uuid
+from typing import Callable
 
 from ..bootstrap import _ident, _literal
 from ..explainers import PROVIDER_LABEL
@@ -136,33 +137,60 @@ def _wait_whole(ctx: Context, budget: float, calm: int = 2) -> float:
 # error has occurred while fetching span stats"). The waits run right after a region was recovered. Any look can
 # still be refused by a node that is starting, so a refused look is a look that has not seen the placement yet.
 
-def _wait_spread(ctx: Context, tables=("accounts", "transfers"), timeout: float = 300) -> float:
+# A survival switch changes every database on the cluster, and a store moves one range at a time, the most urgent kind
+# of change first over everything it leads. With Payments alone the voters are placed in about a minute; with a few
+# hundred ranges of another application on the cluster (Banko's tables) they were placed after 220 to 340 s.
+PLACEMENT_S = 900
+SAY_EVERY_S = 60  # a wait this long says on the stage how many ranges are still to move, and again after as long
+
+
+def _wait_placed(ctx: Context, goal: str, look: Callable[[], tuple[int, int, str]], still: str, of: str,
+                 timeout: float) -> float:
+    """Wait until `look` finds no range left to move for this survival goal. It returns how many are, of how many,
+    and one of them in words; a look that is refused is one that has not seen the placement yet. A scenario that is
+    stopped leaves its step waiting, so the wait ends when the cluster is switched to another goal."""
+    started = said = ctx.clock()
+    while True:
+        if ctx.topo.survival_goal != goal:
+            raise ScenarioError(f"the survival goal is no longer {goal.upper()}")
+        try:
+            to_go, total, example = look()
+            left = f"{to_go} of {total} ranges of {of} to go"
+        except Exception as e:
+            to_go, example, left = None, "", f"could not look: {e}"
+        now = ctx.clock()
+        if to_go == 0:
+            return now - started
+        if now - started >= timeout:
+            raise ScenarioError(f"{still[0].lower()}{still[1:]} ({left}{'; ' + example if example else ''}); "
+                                f"try again in a minute")
+        if to_go and now - said >= SAY_EVERY_S:
+            ctx.events.publish(f"{still}: {left}")
+            said = now
+        ctx.sleep(3)
+
+
+def _wait_spread(ctx: Context, tables=("accounts", "transfers"), timeout: float = PLACEMENT_S) -> float:
     """Wait for REGION survival placement of the Payments tables: every range keeps a majority of its voting replicas
     after losing any one region. Read from the ranges themselves: the under-replicated counter refreshes every 10 s,
     so right after the ALTER it still reads 0 while nothing has moved."""
-    started, short = ctx.clock(), "not checked yet"
-    while ctx.clock() - started < timeout:
-        try:
-            short = _not_spread(ctx, tables)
-        except Exception as e:
-            short = f"could not look: {e}"
-        if short is None:
-            return ctx.clock() - started
-        ctx.sleep(3)
-    raise ScenarioError(f"replicas are still spreading across regions ({short}); try again in a minute")
+    return _wait_placed(ctx, "region", lambda: _not_spread(ctx, tables), "Replicas are still spreading across regions",
+                        " and ".join(tables), timeout)
 
 
-def _not_spread(ctx: Context, tables) -> str | None:
-    """The first range that would lose its majority with one region, or None when every range survives any region."""
+def _not_spread(ctx: Context, tables) -> tuple[int, int, str]:
+    """How many ranges would lose their majority with one region, of how many, and the first of them in words."""
     where = _node_regions(ctx)
     regions = set(where.values())
+    total, short = 0, []
     for table in tables:
         for range_id, voters in ctx.query(f"SELECT range_id, voting_replicas FROM [SHOW RANGES FROM TABLE {table}]"):
+            total += 1
             homes = [where.get(int(v)) for v in voters]
             lost = next((r for r in regions if 2 * sum(h != r for h in homes) <= len(homes)), None)
             if lost:
-                return f"{table} range {range_id} can't lose {lost} yet"
-    return None
+                short.append(f"{table} range {range_id} can't lose {lost} yet")
+    return len(short), total, short[0] if short else ""
 
 
 def _node_regions(ctx: Context) -> dict[int, str]:
@@ -171,22 +199,18 @@ def _node_regions(ctx: Context) -> dict[int, str]:
             for i, a in ctx.query("SELECT node_id, address FROM crdb_internal.gossip_nodes")}
 
 
-def _wait_voters(ctx: Context, region: str, timeout: float = 300) -> float:
+def _wait_voters(ctx: Context, region: str, timeout: float = PLACEMENT_S) -> float:
     """Wait for ZONE survival placement of the accounts table: every range has all its voting replicas in one
     region. The table is REGIONAL BY ROW, so each partition keeps its voters in its own home region and the
     table's own ranges in `region` (the primary); no single region holds them all."""
-    started, refused = ctx.clock(), ""
-    while ctx.clock() - started < timeout:
-        try:
-            where = _node_regions(ctx)
-            ranges = ctx.query("SELECT voting_replicas FROM [SHOW RANGES FROM TABLE accounts]")
-            if ranges and all(len({where.get(int(v)) for v in row[0]}) == 1 for row in ranges):
-                return ctx.clock() - started
-            refused = ""
-        except Exception as e:
-            refused = f" (could not look: {e})"
-        ctx.sleep(3)
-    raise ScenarioError(f"voting replicas are still moving into their home regions{refused}; try again in a minute")
+    def away() -> tuple[int, int, str]:
+        where = _node_regions(ctx)
+        ranges = ctx.query("SELECT voting_replicas FROM [SHOW RANGES FROM TABLE accounts]")
+        if not ranges:
+            raise RuntimeError("accounts has no ranges")
+        return sum(len({where.get(int(v)) for v in row[0]}) != 1 for row in ranges), len(ranges), ""
+    return _wait_placed(ctx, "zone", away, "Voting replicas are still moving into their home regions", "accounts",
+                        timeout)
 
 
 def _outage(region_key: str):

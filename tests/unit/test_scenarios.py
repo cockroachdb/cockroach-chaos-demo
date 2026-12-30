@@ -1,3 +1,4 @@
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -180,6 +181,9 @@ class FakeElastic:
     def __init__(self, prov):
         self.prov = prov
 
+    def set_survival(self, goal):  # as the real one: the topology it commits has the new goal
+        self.prov.topology = replace(self.prov.topology, survival_goal=goal)
+
     def __getattr__(self, name):
         return lambda *a, **k: None
 
@@ -337,11 +341,12 @@ def test_write_skew_withdrawal_backs_off_between_retries_and_always_reports_an_o
     assert sleeps and all(s > 0 for s in sleeps)  # never retries back to back
 
 
-def _voter_ctx(ranges, nodes=((1, "us-east-1"), (2, "us-east-1"), (3, "us-west-2"), (4, "us-west-2")), refuse=0):
-    """A cluster whose ranges have these voters. refuse: how many statements it refuses first, the way CockroachDB
-    refuses one that needs an answer from a node that is down or still coming back."""
+def _voter_ctx(ranges, nodes=((1, "us-east-1"), (2, "us-east-1"), (3, "us-west-2"), (4, "us-west-2")), refuse=0,
+               goal="region"):
+    """A cluster whose ranges have these voters, on this survival goal. refuse: how many statements it refuses first,
+    the way CockroachDB refuses one that needs an answer from a node that is down or still coming back."""
     import itertools
-    topo = SimpleNamespace(nodes=[SimpleNamespace(name=f"n{i}", region=r) for i, r in nodes])
+    topo = SimpleNamespace(nodes=[SimpleNamespace(name=f"n{i}", region=r) for i, r in nodes], survival_goal=goal)
     ticks = itertools.count(step=100.0)
     asked = []
 
@@ -355,7 +360,8 @@ def _voter_ctx(ranges, nodes=((1, "us-east-1"), (2, "us-east-1"), (3, "us-west-2
             return [(100 + k, list(v)) for k, v in enumerate(ranges)]
         return [(list(v),) for v in ranges]
 
-    return SimpleNamespace(topo=topo, query=query, clock=lambda: next(ticks), sleep=lambda s: None, asked=asked)
+    return SimpleNamespace(topo=topo, query=query, clock=lambda: next(ticks), sleep=lambda s: None, asked=asked,
+                           events=SimpleNamespace(publish=lambda text, level="info": None))
 
 
 NINE_NODES = ((1, "us-east-1"), (2, "us-east-1"), (3, "us-east-1"), (4, "eu-west-1"), (5, "eu-west-1"), (6, "eu-west-1"),
@@ -376,7 +382,7 @@ def test_the_placement_waits_read_the_ranges_without_their_details():
     one of them is down or still coming back: "An error has occurred while fetching span stats". These waits run
     right after a region has been recovered, and all they read is voting_replicas, which the plain statement has."""
     from controlplane.scenarios import library as L
-    spread, voters = _voter_ctx([(1, 2, 4, 5, 7)], NINE_NODES), _voter_ctx([(1, 2), (3, 4)])
+    spread, voters = _voter_ctx([(1, 2, 4, 5, 7)], NINE_NODES), _voter_ctx([(1, 2), (3, 4)], goal="zone")
     L._wait_spread(spread)
     L._wait_voters(voters, "us-east-1")
     asked = [sql for sql in spread.asked + voters.asked if "SHOW RANGES" in sql]
@@ -388,11 +394,93 @@ def test_a_look_that_is_refused_does_not_end_a_placement_wait():
     looks again; if it never gets an answer, the reason is in what the step reports."""
     from controlplane.scenarios import library as L
     assert L._wait_spread(_voter_ctx([(1, 2, 4, 5, 7)], NINE_NODES, refuse=1)) >= 0
-    assert L._wait_voters(_voter_ctx([(1, 2), (3, 4)], refuse=1), "us-east-1") >= 0
+    assert L._wait_voters(_voter_ctx([(1, 2), (3, 4)], refuse=1, goal="zone"), "us-east-1") >= 0
     with pytest.raises(ScenarioError, match="spreading.*fetching span stats"):
         L._wait_spread(_voter_ctx([(1, 2, 4, 5, 7)], NINE_NODES, refuse=10**6))
     with pytest.raises(ScenarioError, match="still moving.*fetching span stats"):
-        L._wait_voters(_voter_ctx([(1, 2), (3, 4)], refuse=10**6), "us-east-1")
+        L._wait_voters(_voter_ctx([(1, 2), (3, 4)], refuse=10**6, goal="zone"), "us-east-1")
+
+
+def _moving_ctx(before, after, at, goal, nodes=NINE_NODES):
+    """A cluster on this survival goal whose ranges have the voters `before` until `at` seconds have passed and `after`
+    from then on. Its clock moves when a wait sleeps, and it keeps what the wait says on the stage, with the second
+    it was said in."""
+    now, said = [0.0], []
+    topo = SimpleNamespace(nodes=[SimpleNamespace(name=f"n{i}", region=r) for i, r in nodes], survival_goal=goal)
+
+    def query(sql, host=None, **kw):
+        if "gossip_nodes" in sql:
+            return [(i, f"n{i}:26257") for i, _ in nodes]
+        ranges = before if now[0] < at else after
+        if "range_id" in sql:
+            return [(100 + k, list(v)) for k, v in enumerate(ranges)]
+        return [(list(v),) for v in ranges]
+
+    return SimpleNamespace(topo=topo, query=query, clock=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s),
+                           events=SimpleNamespace(publish=lambda text, level="info": said.append((now[0], text))), said=said)
+
+
+SPREAD, AT_HOME = [(1, 2, 4, 5, 7), (4, 5, 1, 7, 8)], [(1, 2, 3), (4, 5, 6)]  # REGION and ZONE survival placement
+
+
+def test_a_placement_wait_lasts_as_long_as_a_cluster_with_another_applications_ranges_needs():
+    """A survival switch changes every database on the cluster, and a store moves one range at a time. With a few
+    hundred ranges of another application beside Payments the voters were home after 220 to 340 s, and the step gave
+    up at 300 and said to try again."""
+    from controlplane.scenarios import library as L
+    assert 400 <= L._wait_voters(_moving_ctx(SPREAD, AT_HOME, 400, "zone"), "us-east-1") < 410
+    assert 400 <= L._wait_spread(_moving_ctx(AT_HOME, SPREAD, 400, "region")) < 410
+
+
+def test_a_placement_that_never_comes_ends_the_wait_after_a_quarter_of_an_hour_and_says_how_far_it_got():
+    from controlplane.scenarios import library as L
+    never = _moving_ctx(SPREAD[:1] + AT_HOME[:1], AT_HOME, 10**6, "zone")
+    with pytest.raises(ScenarioError, match=r"still moving into their home regions \(1 of 2 ranges of accounts to go\); "
+                                            "try again in a minute"):
+        L._wait_voters(never, "us-east-1")
+    assert 900 <= never.clock() < 910
+    never = _moving_ctx(AT_HOME, SPREAD, 10**6, "region")
+    with pytest.raises(ScenarioError, match=r"still spreading across regions \(4 of 4 ranges of accounts and transfers to "
+                                            r"go; accounts range 100 can't lose us-east-1 yet\); try again in a minute"):
+        L._wait_spread(never)
+    assert 900 <= never.clock() < 910
+
+
+def test_a_long_placement_wait_says_on_the_stage_once_a_minute_how_many_ranges_are_still_to_move():
+    """A step that says Running for minutes looks like a step that hangs."""
+    from controlplane.scenarios import library as L
+    ctx = _moving_ctx(SPREAD[:1] + AT_HOME[:1], AT_HOME, 130, "zone")
+    L._wait_voters(ctx, "us-east-1")
+    assert ctx.said == [(60, "Voting replicas are still moving into their home regions: 1 of 2 ranges of accounts to go"),
+                        (120, "Voting replicas are still moving into their home regions: 1 of 2 ranges of accounts to go")]
+    ctx = _moving_ctx(AT_HOME, SPREAD, 70, "region")
+    L._wait_spread(ctx)
+    assert ctx.said == [(60, "Replicas are still spreading across regions: 4 of 4 ranges of accounts and transfers to go")]
+
+
+def test_a_placement_within_a_minute_says_nothing_on_the_stage():
+    from controlplane.scenarios import library as L
+    quick = _moving_ctx(SPREAD, AT_HOME, 45, "zone"), _moving_ctx(AT_HOME, SPREAD, 45, "region")
+    L._wait_voters(quick[0], "us-east-1")
+    L._wait_spread(quick[1])
+    assert quick[0].said == quick[1].said == []
+
+
+def test_a_placement_wait_ends_when_the_survival_goal_it_waits_for_is_no_longer_the_clusters():
+    """A scenario that is stopped leaves its step waiting, and the next scenario begins by switching back to REGION
+    survival: these voters will never get home, and the stage must not hear for a quarter of an hour that they will."""
+    from controlplane.scenarios import library as L
+    ctx = _moving_ctx(SPREAD, AT_HOME, 10**6, "zone")
+    slept = ctx.sleep
+
+    def sleep(seconds):
+        slept(seconds)
+        if ctx.clock() >= 90:
+            ctx.topo.survival_goal = "region"
+    ctx.sleep = sleep
+    with pytest.raises(ScenarioError, match="the survival goal is no longer ZONE"):
+        L._wait_voters(ctx, "us-east-1")
+    assert ctx.clock() == 90 and [at for at, _ in ctx.said] == [60]
 
 
 def test_the_region_step_waits_for_the_voters_not_the_lagging_counter():
@@ -436,9 +524,9 @@ def test_zone_vs_region_pauses_cross_region_transfers_for_the_zone_half_only():
 def test_zone_survival_placement_means_one_region_per_range_not_one_region_for_all():
     from controlplane.scenarios import library as L
     # REGIONAL BY ROW under ZONE survival: each partition keeps its voters in its own home region.
-    assert L._wait_voters(_voter_ctx([(1, 2), (3, 4)]), "us-east-1") >= 0
+    assert L._wait_voters(_voter_ctx([(1, 2), (3, 4)], goal="zone"), "us-east-1") >= 0
     with pytest.raises(ScenarioError, match="still moving"):
-        L._wait_voters(_voter_ctx([(1, 3), (2, 4)]), "us-east-1")
+        L._wait_voters(_voter_ctx([(1, 3), (2, 4)], goal="zone"), "us-east-1")
 
 
 def test_the_zone_stall_reports_the_primarys_payments_stalled_while_other_regions_pay():
