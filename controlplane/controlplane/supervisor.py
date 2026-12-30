@@ -6,6 +6,13 @@ the VM freezes; on wake its time service steps the clock forward by minutes and 
 stalls. Restarting is safe once the clock is consistent again. Chaos actions never produce exit code 7 (crash is
 SIGKILL = 137, planned stop exits cleanly), so the supervisor never undoes something the presenter did.
 
+A node whose start CockroachDB gave up with an error (exit code 1). Seen on a laptop that had slept: a node restarted
+for its clock came up in a cluster that was only partly there, waited twenty minutes for a system range to record its
+SQL session in, by which time the session had expired, and its start ended with an internal error. Nobody starts
+such a node again by hand in front of an audience, and it stayed down for three days. Another start is all it needs
+once the cluster is back, and no chaos action ends a node with that code either. Both kinds are restarted at most
+once a minute, and a node that needs it more than four times in ten minutes is left for its logs to explain.
+
 A node that runs without the cluster's zone configurations. A node reads them when it starts, which normally takes
 seconds, and follows their changes from then on. Until it has them it is live and serves SQL, but for the ranges it
 leads it collects no garbage, splits and merges nothing and moves no replica, and nothing on the stage shows it:
@@ -32,6 +39,12 @@ from typing import Callable
 log = logging.getLogger(__name__)
 
 FATAL_EXIT = 7          # cockroach exits 7 after log.Fatal (clock sync error, disk stall, ...)
+START_FAILED = 1        # and 1 when `cockroach start` gives up with an error
+# How a node ends by itself, and what the stage is told: when it is started again, and when it keeps needing that.
+ENDED_BY_ITSELF = {
+    FATAL_EXIT: ("restarted after it stopped on a fatal error (e.g. a host clock jump)", "keeps stopping on a fatal error"),
+    START_FAILED: ("started again after its start failed (its log says why)", "keeps stopping at its start"),
+}
 MIN_INTERVAL = 60.0     # at most one automatic restart per node per minute
 WINDOW, MAX_IN_WINDOW = 600.0, 4  # a node that needs more than this is left down for a while
 # Zone configurations: a node up this long that has got none since it started is not going to get them, and it is
@@ -81,8 +94,9 @@ class Supervisor:
         restarted = []
         containers = self._docker.list_nodes()
         for c in containers:
-            if c.name not in names or c.running or c.exit_code != FATAL_EXIT:
+            if c.name not in names or c.running or c.exit_code not in ENDED_BY_ITSELF:
                 continue
+            brought_back, keeps = ENDED_BY_ITSELF[c.exit_code]
             history = [t for t in self._restarts.get(c.name, []) if now - t < WINDOW]
             self._restarts[c.name] = history
             if history and now - history[-1] < MIN_INTERVAL:
@@ -90,7 +104,7 @@ class Supervisor:
             if len(history) >= MAX_IN_WINDOW:
                 if c.name not in self._gave_up:
                     self._gave_up.add(c.name)
-                    self._events.publish(f"{c.name} keeps stopping on a fatal error; pausing automatic restarts "
+                    self._events.publish(f"{c.name} {keeps}; pausing automatic restarts "
                                          "for 10 minutes (check its logs)", "warn")
                 continue
             self._gave_up.discard(c.name)
@@ -101,7 +115,7 @@ class Supervisor:
                 continue
             history.append(now)
             restarted.append(c.name)
-            self._events.publish(f"{c.name} restarted after it stopped on a fatal error (e.g. a host clock jump)", "good")
+            self._events.publish(f"{c.name} {brought_back}", "good")
         if restarted:
             self._late.clear()
             for warning in self._chaos.reapply(restarted):

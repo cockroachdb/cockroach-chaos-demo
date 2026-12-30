@@ -89,18 +89,38 @@ def test_nodes_that_died_on_a_fatal_error_are_restarted_and_reshaped():
     assert "us-west-2a-n1" in events.recent()[-1]["text"]
 
 
+def test_a_node_whose_start_failed_is_started_again_and_reshaped():
+    """Seen on a laptop that slept: a node restarted into a cluster that was only partly there waited 21 minutes
+    for a system range, CockroachDB then gave its start up with an error (exit code 1), and the node stayed down
+    for three days. Nothing the presenter does ends a node that way: a crash is 137 and a stop is 0."""
+    sup, docker, chaos, events = make({"us-west-2a-n1": 1, "us-east-1a-n1": 137, "us-east-1b-n2": 0})
+    assert sup.tick() == ["us-west-2a-n1"]
+    assert docker.started == ["us-west-2a-n1"]
+    assert chaos.applied == [["us-west-2a-n1"]]
+    assert events.recent()[-1]["text"] == "us-west-2a-n1 started again after its start failed (its log says why)"
+
+
+def test_the_stage_is_told_which_of_the_two_it_was():
+    sup, _, _, events = make({"us-west-2a-n1": 7, "us-east-1a-n1": 1})
+    assert sorted(sup.tick()) == ["us-east-1a-n1", "us-west-2a-n1"]
+    assert sorted(e["text"] for e in events.recent()) == [
+        "us-east-1a-n1 started again after its start failed (its log says why)",
+        "us-west-2a-n1 restarted after it stopped on a fatal error (e.g. a host clock jump)"]
+
+
 def test_nothing_is_restarted_while_the_cluster_is_being_rebuilt():
-    sup, docker, _, _ = make({"us-west-2a-n1": 7}, busy=lambda: "rebuild")
+    sup, docker, _, _ = make({"us-west-2a-n1": 7, "us-east-1a-n1": 1}, busy=lambda: "rebuild")
     assert sup.tick() == [] and docker.started == []
 
 
-def test_a_node_that_keeps_dying_is_backed_off_then_left_alone():
+@pytest.mark.parametrize("code", [7, 1])
+def test_a_node_that_keeps_dying_is_backed_off_then_left_alone(code):
     now = [0.0]
-    sup, docker, _, events = make({"us-west-2a-n1": 7}, clock=lambda: now[0])
+    sup, docker, _, events = make({"us-west-2a-n1": code}, clock=lambda: now[0])
     restarts = 0
     for step in range(40):
         now[0] = step * 15.0          # it dies again every 15 s
-        docker.exits["us-west-2a-n1"] = 7
+        docker.exits["us-west-2a-n1"] = code
         restarts += len(sup.tick())
     assert 2 <= restarts <= 5           # at most once a minute, and it gives up after a few tries
     assert any("keeps stopping" in e["text"] for e in events.recent())

@@ -382,9 +382,11 @@ to run `./run.sh down --legacy`. If your `.env` pins an old `CRDB_VERSION`, remo
 - **Several nodes stop at once with `clock synchronization error`** after the laptop slept: all nodes share the
   VM's clock, which stands still while the Mac sleeps and is then stepped forward; CockroachDB stops nodes on
   purpose when it sees that. The control plane restarts nodes that stopped on a fatal error within a few seconds
-  (you'll see "restarted after it stopped on a fatal error" in the event ticker). To avoid it during a demo, keep
-  the Mac plugged in and awake (`caffeinate -s`, lid open): Caffeine-style apps don't stop lid-closed, maintenance
-  or thermal sleep.
+  (you'll see "restarted after it stopped on a fatal error" in the event ticker). A node that comes back while the
+  rest of the cluster is still finding itself can wait so long for it that CockroachDB gives its start up with an
+  error; the control plane starts that node again too ("started again after its start failed"). To avoid all of it
+  during a demo, keep the Mac plugged in and awake (`caffeinate -s`, lid open): Caffeine-style apps don't stop
+  lid-closed, maintenance or thermal sleep.
 - **After a long sleep a node is running but never live, a recovered node does not come back, or an added node
   "did not join"** (Podman on a Mac): a jump of the VM's clock by more than about two hours expires the addresses
   the nodes have announced to each other, and they announce themselves again only once an hour. Until then a node
